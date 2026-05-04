@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verification Sources — Reference Library — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="claims.html">Claims</a>
+      <a href="sources.html" class="active">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#foundational-architecture">Foundational Architecture</a>
+      <a href="#model-architecture-papers">Model Architecture Papers</a>
+      <a href="#tokenization">Tokenization</a>
+      <a href="#position-embeddings">Position Embeddings</a>
+      <a href="#training-and-alignment">Training and Alignment</a>
+      <a href="#fine-tuning">Fine-tuning</a>
+      <a href="#optimization">Optimization</a>
+      <a href="#empirical-lm-behavior">Empirical LM Behavior</a>
+      <a href="#code-generation">Code Generation</a>
+      <a href="#quantization-and-inference">Quantization and Inference</a>
+      <a href="#codebase-search">Codebase search</a>
+      <a href="#speculative-decoding">Speculative Decoding</a>
+      <a href="#statistical-methods-evaluation">Statistical Methods (Evaluation)</a>
+      <a href="#linting-and-testing-tools">Linting and Testing Tools</a>
+      <a href="#how-source-ids-are-used">How Source IDs Are Used</a>
+    </div>
+  </div>
+  <main class="prose">
+<h1>Verification Sources — Reference Library</h1>
+<p>Every external source referenced by <a href="claims.html">CLAIMS.md</a>. Each entry has a short ID (used in the claims tables), full citation, URL, and what it verifies in our documentation.</p>
+<hr />
+<section id="foundational-architecture">
+<h2>Foundational Architecture</h2>
+<section id="vaswani-2017">
+<h3><code>[VASWANI-2017]</code></h3>
+<p><strong>&quot;Attention Is All You Need&quot;</strong></p>
+<p>Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, L., &amp; Polosukhin, I. (2017).</p>
+<p><em>Advances in Neural Information Processing Systems 30 (NeurIPS 2017).</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/1706.03762">https://arxiv.org/abs/1706.03762</a></p>
+<p><strong>Verifies:</strong> Scaled dot-product attention formula, multi-head attention, encoder-decoder architecture, positional encoding (sinusoidal), feed-forward network structure (expand to 4x, contract), residual connections, layer normalization placement, softmax temperature scaling (1/sqrt(d_k)), vocabulary-sized output projection + softmax</p>
+</section>
+<section id="pre-ln-2020">
+<h3><code>[PRE-LN-2020]</code></h3>
+<p><strong>&quot;On Layer Normalization in the Transformer Architecture&quot;</strong></p>
+<p>Xiong, R., Yang, Y., He, J., Zheng, K., Zheng, S., Xing, C., Zhang, H., Lan, Y., Wang, L., &amp; Liu, T.-Y. (2020).</p>
+<p><em>International Conference on Machine Learning (ICML 2020).</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2002.04745">https://arxiv.org/abs/2002.04745</a></p>
+<p><strong>Verifies:</strong> Pre-norm (LayerNorm before attention/FFN) vs post-norm (after), training stability advantages of pre-norm, modern transformers default to pre-norm</p>
+</section>
+<hr />
+</section>
+<section id="model-architecture-papers">
+<h2>Model Architecture Papers</h2>
+<section id="llama2-2023">
+<h3><code>[LLAMA2-2023]</code></h3>
+<p><strong>&quot;Llama 2: Open Foundation and Fine-Tuned Chat Models&quot;</strong></p>
+<p>Touvron, H., Martin, L., Stone, K., et al. (2023). <em>Meta AI.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2307.09288">https://arxiv.org/abs/2307.09288</a></p>
+<p><strong>Verifies:</strong> Grouped-Query Attention (GQA), RMSNorm (replacing LayerNorm), SwiGLU activation (replacing ReLU/GeLU), model sizes (7B/13B/70B), training data scale (~2 trillion tokens), context length (4096), KV-cache reduction from GQA, RLHF training methodology</p>
+</section>
+<section id="llama3-2024">
+<h3><code>[LLAMA3-2024]</code></h3>
+<p><strong>&quot;The Llama 3 Herd of Models&quot;</strong></p>
+<p>Grattafiori, A., et al. (2024). <em>Meta AI.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2407.21783">https://arxiv.org/abs/2407.21783</a></p>
+<p><strong>Verifies:</strong> Expanded context (8192 base, extended to 128k), 8B/70B/405B parameter counts, 128 attention heads (405B), vocabulary size 128k tokens, training on 15T+ tokens, GQA with 8 KV heads, embedding dimension 8192 (70B), 80 layers (70B)</p>
+</section>
+<section id="qwen2-2024">
+<h3><code>[QWEN2-2024]</code></h3>
+<p><strong>&quot;Qwen2 Technical Report&quot;</strong></p>
+<p>Yang, A., et al. (2024). <em>Alibaba Group.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2407.10671">https://arxiv.org/abs/2407.10671</a></p>
+<p><strong>Verifies:</strong> Qwen 2.5 model family sizes (0.5B to 72B), context lengths (32k-128k), GQA adoption, SwiGLU, RoPE, competitive coding performance at 7B scale</p>
+</section>
+<section id="deepseek-v2-2024">
+<h3><code>[DEEPSEEK-V2-2024]</code></h3>
+<p><strong>&quot;DeepSeek-V2: A Strong, Economical, and Efficient Mixture-of-Experts Language Model&quot;</strong></p>
+<p>DeepSeek-AI (2024).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2405.04434">https://arxiv.org/abs/2405.04434</a></p>
+<p><strong>Verifies:</strong> DeepSeek model capabilities, mixture-of-experts architecture, efficient inference, coding performance benchmarks</p>
+</section>
+<section id="mistral-2023">
+<h3><code>[MISTRAL-2023]</code></h3>
+<p><strong>&quot;Mistral 7B&quot;</strong></p>
+<p>Jiang, A. Q., et al. (2023). <em>Mistral AI.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2310.06825">https://arxiv.org/abs/2310.06825</a></p>
+<p><strong>Verifies:</strong> Sliding window attention, 7B model capabilities, GQA, competitive benchmarks at 7B scale</p>
+</section>
+<hr />
+</section>
+<section id="tokenization">
+<h2>Tokenization</h2>
+<section id="bpe-2016">
+<h3><code>[BPE-2016]</code></h3>
+<p><strong>&quot;Neural Machine Translation of Rare Words with Subword Units&quot;</strong></p>
+<p>Sennrich, R., Haddow, B., &amp; Birch, A. (2016).</p>
+<p><em>Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics (ACL 2016).</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/1508.07947">https://arxiv.org/abs/1508.07947</a></p>
+<p><strong>Verifies:</strong> Byte-Pair Encoding algorithm (iterative merge of most frequent pairs), subword tokenization, vocabulary building procedure, encoding/decoding algorithms</p>
+</section>
+<section id="sentencepiece-2018">
+<h3><code>[SENTENCEPIECE-2018]</code></h3>
+<p><strong>&quot;SentencePiece: A simple and language independent subword tokenizer and detokenizer for Neural Text Processing&quot;</strong></p>
+<p>Kudo, T. &amp; Richardson, J. (2018).</p>
+<p><em>Proceedings of EMNLP 2018 (System Demonstrations).</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/1808.06226">https://arxiv.org/abs/1808.06226</a></p>
+<p><strong>Verifies:</strong> Language-independent tokenization, byte-level BPE variants, vocabulary size tradeoffs, treatment of whitespace in tokenization</p>
+</section>
+<hr />
+</section>
+<section id="position-embeddings">
+<h2>Position Embeddings</h2>
+<section id="rope-2021">
+<h3><code>[ROPE-2021]</code></h3>
+<p><strong>&quot;RoFormer: Enhanced Transformer with Rotary Position Embedding&quot;</strong></p>
+<p>Su, J., Lu, Y., Pan, S., Murtadha, A., Wen, B., &amp; Liu, Y. (2021).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2104.09864">https://arxiv.org/abs/2104.09864</a></p>
+<p><strong>Verifies:</strong> Rotary Position Embedding (RoPE) formula, rotation matrix construction, relative position encoding via dot-product, frequency basis (theta = 10000^(-2m/d)), context extension compatibility</p>
+</section>
+<hr />
+</section>
+<section id="training-and-alignment">
+<h2>Training and Alignment</h2>
+<section id="instructgpt-2022">
+<h3><code>[INSTRUCTGPT-2022]</code></h3>
+<p><strong>&quot;Training language models to follow instructions with human feedback&quot;</strong></p>
+<p>Ouyang, L., Wu, J., Jiang, X., et al. (2022). <em>OpenAI.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2203.02155">https://arxiv.org/abs/2203.02155</a></p>
+<p><strong>Verifies:</strong> RLHF methodology (reward model from human rankings, PPO optimization), supervised fine-tuning (SFT) as a precursor, alignment training pipeline, effect on helpfulness and safety</p>
+</section>
+<section id="cai-2022">
+<h3><code>[CAI-2022]</code></h3>
+<p><strong>&quot;Constitutional AI: Harmlessness from AI Feedback&quot;</strong></p>
+<p>Bai, Y., Kadavath, S., Kundu, S., et al. (2022). <em>Anthropic.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2212.08073">https://arxiv.org/abs/2212.08073</a></p>
+<p><strong>Verifies:</strong> Constitutional AI methodology (self-evaluation against principles), reduction in human labeling requirements, Anthropic&#x27;s alignment approach</p>
+</section>
+<section id="dpo-2023">
+<h3><code>[DPO-2023]</code></h3>
+<p><strong>&quot;Direct Preference Optimization: Your Language Model is Secretly a Reward Model&quot;</strong></p>
+<p>Rafailov, R., Sharma, A., Mitchell, E., et al. (2023).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2305.18290">https://arxiv.org/abs/2305.18290</a></p>
+<p><strong>Verifies:</strong> DPO as an alternative to PPO-based RLHF, simplified alignment training, equivalence to reward model under Bradley-Terry model</p>
+</section>
+<hr />
+</section>
+<section id="fine-tuning">
+<h2>Fine-tuning</h2>
+<section id="lora-2021">
+<h3><code>[LORA-2021]</code></h3>
+<p><strong>&quot;LoRA: Low-Rank Adaptation of Large Language Models&quot;</strong></p>
+<p>Hu, E. J., Shen, Y., Wallis, P., et al. (2021). <em>Microsoft.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2106.09685">https://arxiv.org/abs/2106.09685</a></p>
+<p><strong>Verifies:</strong> Low-rank adapter matrices, frozen base weights, rank selection (8-128), parameter-efficient fine-tuning, adapter sizes relative to full model</p>
+</section>
+<section id="qlora-2023">
+<h3><code>[QLORA-2023]</code></h3>
+<p><strong>&quot;QLoRA: Efficient Finetuning of Quantized Language Models&quot;</strong></p>
+<p>Dettmers, T., Pagnoni, A., Holtzman, A., &amp; Zettlemoyer, L. (2023).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2305.14314">https://arxiv.org/abs/2305.14314</a></p>
+<p><strong>Verifies:</strong> Fine-tuning quantized models (4-bit), VRAM requirements (~24GB for 65B model), NF4 quantization, training data quantities (1k-10k examples for domain-specific tasks), single-GPU fine-tuning feasibility</p>
+</section>
+<hr />
+</section>
+<section id="optimization">
+<h2>Optimization</h2>
+<section id="adamw-2019">
+<h3><code>[ADAMW-2019]</code></h3>
+<p><strong>&quot;Decoupled Weight Decay Regularization&quot;</strong></p>
+<p>Loshchilov, I. &amp; Hutter, F. (2019).</p>
+<p><em>International Conference on Learning Representations (ICLR 2019).</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/1711.05101">https://arxiv.org/abs/1711.05101</a></p>
+<p><strong>Verifies:</strong> AdamW update rules (decoupled weight decay), moment estimates (m_t, v_t), bias correction, distinction from L2 regularization, learning rate schedule interaction</p>
+</section>
+<hr />
+</section>
+<section id="empirical-lm-behavior">
+<h2>Empirical LM Behavior</h2>
+<section id="lost-middle-2023">
+<h3><code>[LOST-MIDDLE-2023]</code></h3>
+<p><strong>&quot;Lost in the Middle: How Language Models Use Long Contexts&quot;</strong></p>
+<p>Liu, N. F., Lin, K., Hewitt, J., Paranjape, A., Bevilacqua, M., Petroni, F., &amp; Liang, P. (2023).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2307.03172">https://arxiv.org/abs/2307.03172</a></p>
+<p><strong>Verifies:</strong> U-shaped attention curve (strong at beginning and end, weak in middle), degradation of retrieval accuracy for information placed in middle of long contexts, position-dependent performance variation</p>
+</section>
+<section id="induction-2022">
+<h3><code>[INDUCTION-2022]</code></h3>
+<p><strong>&quot;In-context Learning and Induction Heads&quot;</strong></p>
+<p>Olsson, C., Elhage, N., Nanda, N., et al. (2022). <em>Anthropic.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2209.11895">https://arxiv.org/abs/2209.11895</a></p>
+<p><strong>Verifies:</strong> Induction heads (pattern: A...B...A -&gt; predict B), attention head specialization, in-context learning mechanism, copy heads, role of specific head types in transformer behavior</p>
+</section>
+<hr />
+</section>
+<section id="code-generation">
+<h2>Code Generation</h2>
+<section id="alphacode-2022">
+<h3><code>[ALPHACODE-2022]</code></h3>
+<p><strong>&quot;Competition-Level Code Generation with AlphaCode&quot;</strong></p>
+<p>Li, Y., Choi, D., Chung, J., et al. (2022). <em>DeepMind.</em></p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2203.07814">https://arxiv.org/abs/2203.07814</a></p>
+<p><strong>Verifies:</strong> Generate-and-filter methodology (generate thousands of solutions, filter with tests, cluster survivors), effectiveness of massive sampling for code generation, test-based evaluation of generated code</p>
+</section>
+<hr />
+</section>
+<section id="quantization-and-inference">
+<h2>Quantization and Inference</h2>
+<section id="llama-cpp">
+<h3><code>[LLAMA-CPP]</code></h3>
+<p><strong>llama.cpp — LLM inference in C/C++</strong></p>
+<p>Gerganov, G. et al. (ongoing).</p>
+<p><strong>URL:</strong> <a href="https://github.com/ggerganov/llama.cpp">https://github.com/ggerganov/llama.cpp</a></p>
+<p><strong>Verifies:</strong> GGUF quantization formats (Q4_K_M, Q5_K_M, Q8_0), VRAM usage per model size and quantization level, KV-cache memory consumption, inference speed benchmarks, CPU vs GPU inference tradeoffs</p>
+</section>
+<section id="gptq-2023">
+<h3><code>[GPTQ-2023]</code></h3>
+<p><strong>&quot;GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers&quot;</strong></p>
+<p>Frantar, E., Ashkboos, S., Hoefler, T., &amp; Alistarh, D. (2023).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2210.17323">https://arxiv.org/abs/2210.17323</a></p>
+<p><strong>Verifies:</strong> Post-training quantization methodology (INT4/INT8), accuracy retention at 4-bit, quantization error analysis, layer-wise quantization</p>
+</section>
+<section id="vllm-2023">
+<h3><code>[VLLM-2023]</code></h3>
+<p><strong>&quot;Efficient Memory Management for Large Language Model Serving with PagedAttention&quot;</strong></p>
+<p>Kwon, W., Li, Z., Zhuang, S., et al. (2023).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2309.06180">https://arxiv.org/abs/2309.06180</a></p>
+<p><strong>Verifies:</strong> PagedAttention for KV-cache management, memory fragmentation reduction, continuous batching, throughput improvements over naive serving</p>
+</section>
+<section id="ollama">
+<h3><code>[OLLAMA]</code></h3>
+<p><strong>Ollama — Run LLMs locally</strong></p>
+<p><strong>URL:</strong> <a href="https://ollama.com">https://ollama.com</a></p>
+<p><strong>Docs:</strong> <a href="https://github.com/ollama/ollama/blob/main/docs/api.md">https://github.com/ollama/ollama/blob/main/docs/api.md</a></p>
+<p><strong>Verifies:</strong> Local model serving API, model download sizes, /api/chat endpoint format, model management commands</p>
+</section>
+<hr />
+</section>
+<section id="codebase-search">
+<h2>Codebase search</h2>
+<section id="ripgrep">
+<h3><code>[RIPGREP]</code></h3>
+<p><strong>ripgrep — recursively search directories for regex patterns</strong></p>
+<p>Andrew Gallant (BurntSushi). Rust CLI; MIT / Unlicense.</p>
+<p><strong>URL:</strong> <a href="https://github.com/BurntSushi/ripgrep">https://github.com/BurntSushi/ripgrep</a></p>
+<p><strong>Verifies:</strong> Orchestrator implementation: the workspace <code>grep</code> tool invokes <code>rg</code>; CLI flag semantics (<code>--line-number</code>, <code>--glob</code>, etc.) and preflight checks for <code>rg --version</code> match ripgrep’s documented behavior and user guide</p>
+</section>
+<hr />
+</section>
+<section id="speculative-decoding">
+<h2>Speculative Decoding</h2>
+<section id="spec-decode-2023">
+<h3><code>[SPEC-DECODE-2023]</code></h3>
+<p><strong>&quot;Fast Inference from Transformers via Speculative Decoding&quot;</strong></p>
+<p>Leviathan, Y., Kalman, M., &amp; Matias, Y. (2023).</p>
+<p><strong>URL:</strong> <a href="https://arxiv.org/abs/2211.17192">https://arxiv.org/abs/2211.17192</a></p>
+<p><strong>Verifies:</strong> Speculative decoding methodology (draft model generates candidates, target model verifies), 2-3x speedup claims, acceptance rate analysis, mathematical guarantee of identical output distribution</p>
+</section>
+<hr />
+</section>
+<section id="statistical-methods-evaluation">
+<h2>Statistical Methods (Evaluation)</h2>
+<section id="mcnemar-1947">
+<h3><code>[MCNEMAR-1947]</code></h3>
+<p><strong>&quot;Note on the sampling error of the difference between correlated proportions or percentages&quot;</strong></p>
+<p>McNemar, Q. (1947). <em>Psychometrika, 12(2), 153-157.</em></p>
+<p><strong>URL:</strong> <a href="https://doi.org/10.1007/BF02295996">https://doi.org/10.1007/BF02295996</a></p>
+<p><strong>Verifies:</strong> McNemar&#x27;s test for paired binary outcomes (used in orchestrator evaluation protocol for comparing flat vs orchestrator pass rates)</p>
+</section>
+<hr />
+</section>
+<section id="linting-and-testing-tools">
+<h2>Linting and Testing Tools</h2>
+<section id="ruff">
+<h3><code>[RUFF]</code></h3>
+<p><strong>Ruff — An extremely fast Python linter and formatter, written in Rust</strong></p>
+<p>Astral (Charlie Marsh et al.). MIT License.</p>
+<p><strong>URL:</strong> <a href="https://docs.astral.sh/ruff/">https://docs.astral.sh/ruff/</a></p>
+<p><strong>Verifies:</strong> Python linting behavior in ReadLints tool, rule sets, format-on-save conventions, configuration via pyproject.toml</p>
+</section>
+<section id="pylint">
+<h3><code>[PYLINT]</code></h3>
+<p><strong>Pylint — Static code analyser for Python</strong></p>
+<p>Logilab / PyCQA community. GPL-2.0 License.</p>
+<p><strong>URL:</strong> <a href="https://pylint.readthedocs.io/">https://pylint.readthedocs.io/</a></p>
+<p><strong>Verifies:</strong> Fallback linting behavior when ruff is unavailable, message format, exit code semantics, configuration complexity</p>
+</section>
+<section id="pytest">
+<h3><code>[PYTEST]</code></h3>
+<p><strong>pytest — The pytest framework makes it easy to write small tests</strong></p>
+<p>Holger Krekel et al. MIT License.</p>
+<p><strong>URL:</strong> <a href="https://docs.pytest.org/">https://docs.pytest.org/</a></p>
+<p><strong>Verifies:</strong> Test runner invocations in feedback loops and benchmark harness, <code>pytest -q</code> output format, fixture system, test discovery conventions</p>
+</section>
+<section id="sbert">
+<h3><code>[SBERT]</code></h3>
+<p><strong>Sentence-Transformers — Multilingual Sentence, Paragraph, and Image Embeddings using BERT &amp; Co.</strong></p>
+<p>Reimers, N. &amp; Gurevych, I. (UKP Lab, TU Darmstadt).</p>
+<p><strong>URL:</strong> <a href="https://www.sbert.net/">https://www.sbert.net/</a></p>
+<p><strong>Docs:</strong> <a href="https://www.sbert.net/docs/">https://www.sbert.net/docs/</a></p>
+<p><strong>Verifies:</strong> Embedding model usage for SemanticSearch tool implementation, model selection guidance, encoding API</p>
+</section>
+<hr />
+</section>
+<section id="how-source-ids-are-used">
+<h2>How Source IDs Are Used</h2>
+<p>In <a href="claims.html">CLAIMS.md</a>, the <strong>Verification</strong> column references these IDs:</p>
+<p><code>[VASWANI-2017] §3.2</code> — section 3.2 of the paper</p>
+<p><code>[LLAMA-CPP] README</code> — the repository README</p>
+<p><code>[LLAMA2-2023] Table 2</code> — a specific table in the paper</p>
+<p><code>DERIVED(ARCH-01, ARCH-02)</code> — derived from other claims in the registry</p>
+<p><code>UNVERIFIED</code> — no external source available; see the claim&#x27;s notes</p>
+<p>When a claim is verified by multiple sources, they are listed separated by commas:</p>
+<p><code>[VASWANI-2017] §3.1, [LLAMA2-2023] §3.2</code></p>
+</section>
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="claims.html">Claims Registry</a> · <a href="sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

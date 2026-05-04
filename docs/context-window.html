@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Context Window — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},{left:'\\(',right:'\\)',display:false},{left:'\\[',right:'\\]',display:true}]});"></script>
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="ai-mechanics.html">AI Mechanics</a>
+      <a href="context-window.html" class="active">Context Window</a>
+      <a href="weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#what-the-context-window-is">What it is</a>
+      <a href="#small-context">Small (4k–8k)</a>
+      <a href="#medium-context">Medium (32k–64k)</a>
+      <a href="#large-context">Large (128k–200k)</a>
+      <a href="#kv-cache">KV-Cache</a>
+      <a href="#extending-effective-context">Extending context</a>
+      <a href="#fundamental-constraint">Fundamental constraint</a>
+      <a href="#cheat-sheet">Cheat sheet</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+
+    <h1>Context Window — Mechanics, Limits, and Survival Strategies</h1>
+    <p>This document explains how the context window actually behaves in production systems (chat agents, coding assistants, local inference). Treat it as operational doctrine: <strong>if information is not in context, the model cannot reliably use it</strong>, regardless of training quality or benchmark scores.</p>
+    <hr />
+
+    <section id="what-the-context-window-is">
+      <h2>1. What the Context Window Is</h2>
+
+      <h3>Fixed-size token buffer</h3>
+      <p>A language model does not "remember" your project the way a human remembers a codebase. At inference time it sees a <strong>single contiguous sequence of tokens</strong> up to some maximum length \(N_{\max}\). Anything outside that window is <strong>invisible</strong>—not "forgotten softly," but absent from the computation entirely.</p>
+      <p>Mechanically, the runtime builds a tensor of shape <strong>(batch, sequence length ≤ N<sub>max</sub>)</strong> (or segments thereof): each forward pass for the next token <strong>attends only over positions present in that tensor</strong>. When new text arrives, older prefix tokens may be <strong>truncated on the left</strong> (FIFO), <strong>summarized into a shorter span</strong>, or <strong>repacked</strong> with templates—whatever the API does, the model never "sees around" the cut; there is no implicit database of prior turns inside the weights at <strong>decode</strong> time. Chat "memory" products therefore depend on <strong>re-inserting</strong> stored state back into this buffer, not on hidden persistence inside the transformer block itself.</p>
+      <ul>
+        <li><strong>Tokens</strong> are the model's atomic units (often ~0.75 words per token in English; code skews higher because brackets and identifiers fragment into multiple tokens).</li>
+        <li>The runtime stacks <strong>system prompt + developer instructions + tool schemas + conversation turns + tool outputs + the model's own prior completions</strong> into one stream (exact packing depends on the API or runtime).</li>
+        <li><strong>Everything shares the same budget.</strong> Adding a 3,000-token tool trace consumes the same window as 3,000 tokens of user chat history.</li>
+      </ul>
+
+      <h3>Typical advertised sizes (order-of-magnitude)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Tier</th><th>Approx. tokens</th><th>Representative use</th></tr></thead>
+          <tbody>
+            <tr><td>Tiny</td><td>4k–8k</td><td>Older APIs, edge devices, cheap endpoints</td></tr>
+            <tr><td>Standard</td><td>32k–64k</td><td>Strong default for multi-file agent turns</td></tr>
+            <tr><td>Large</td><td>128k–200k</td><td>Whole specs, medium repos in one paste</td></tr>
+            <tr><td>Very large</td><td>256k–1M+</td><td>Frontier models; still bounded and costly</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Published stacks illustrate how fast ceilings moved: Llama 3 reports <strong>8k native context with extension to 128k</strong> on its largest tiers <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>; the original <strong>Mistral 7B</strong> paper emphasizes an <strong>8k</strong> window with <strong>sliding-window attention</strong> to stretch effective reach on long documents <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a>; Qwen2 documents <strong>32k–128k</strong> context lengths across its family <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a>. Your local deployment may still fall back to <strong>much shorter</strong> effective \(L\) because of VRAM and software defaults.</p>
+      <p>These numbers are <strong>architecture/marketing limits</strong>. Your <strong>effective</strong> window is often smaller once you account for reserved formatting tokens, safety prefixes, hidden scaffolding, KV-cache VRAM, latency budgets, and provider-side truncation policies.</p>
+
+      <h3>One competition, many losers</h3>
+      <p>Imagine a <strong>single ledger</strong>:</p>
+      <pre><code>[system] + [rules] + [tools/json] + [user msgs] + [assistant msgs] + [tool results] ≤ N_max</code></pre>
+      <p>If <code>N_max = 8192</code> and your system + tool definitions already consume ~2,500 tokens, you have ~5,700 tokens left for <strong>everything else</strong>—including the code you're editing and the model's <strong>own</strong> upcoming reasoning + answer. There is no separate "tool memory bank" in vanilla transformers; it's all one slab.</p>
+    </section>
+    <hr />
+
+    <section id="small-context">
+      <h2>2. What Happens When Context Is Small (4k–8k)</h2>
+      <p>Small windows force <strong>hard eviction</strong>. Behavior changes abruptly—not gradually.</p>
+
+      <h3>Concrete occupancy example</h3>
+      <p>Rough sizing (English-ish prose; code is often worse):</p>
+      <ul>
+        <li><strong>200 lines of code</strong>, mixed logic + comments: often <strong>~1,300–1,800 tokens</strong> depending on language and tokenizer.</li>
+        <li><strong>System prompt</strong> (identity, rules, formatting): <strong>800–1,500 tokens</strong> is common in agent stacks before user content arrives.</li>
+      </ul>
+      <p>Arithmetic that hurts:</p>
+      <ul>
+        <li>If <strong>system = 1,200 tokens</strong> and <strong>file = 1,600 tokens</strong>, you've spent <strong>2,800</strong> of <strong>8,192</strong>.</li>
+        <li>Remaining <strong>~5,400 tokens</strong> must hold <strong>entire chat history</strong>, <strong>tool payloads</strong>, and <strong>model completion</strong>. Three hefty tool cycles (~1.5k each) can erase multi-turn memory without warning.</li>
+      </ul>
+
+      <h3>Operational failures you will actually see</h3>
+      <ul>
+        <li><strong>Single-file tunnel vision.</strong> Multi-file refactors, cross-package searches, and "compare these three modules" workflows fail because <strong>you cannot simultaneously fit three meaningful files + conversation</strong>.</li>
+        <li><strong>Conversation amnesia after ~3–6 substantive turns</strong> once tools enter the chat. Each tool round-trip can cost hundreds to thousands of tokens; users perceive "it forgot what we agreed two messages ago," which is often literal truncation or pushing earlier turns out of the window.</li>
+        <li><strong>Tool results evict each other.</strong> Large <code>grep</code>, stack traces, or JSON blobs dominate the ledger; older tool outputs disappear first under FIFO or summarization policies—but <strong>from the model's perspective</strong>, they're gone.</li>
+        <li><strong>Reactive, not strategic.</strong> Planning implicitly requires <strong>holding goals + constraints + partial plans + observations</strong> simultaneously. At 4k–8k, the model tends to <strong>thrash</strong>: re-read, re-guess, repeat tools, lose thread-level intent.</li>
+        <li><strong>Silent spec drift.</strong> You agreed on "return JSON only" in turn two; by turn six the literal instruction has been evicted, and the model invents <strong>new field names</strong> or wraps a tool payload in prose because the <strong>current</strong> window no longer contains the contract.</li>
+        <li><strong>Bad merges after partial reads.</strong> The model sees <strong>the top of file A</strong> and <strong>the bottom of file B</strong> in different turns; when it writes a patch, it <strong>assumes symbols still align</strong> and produces breaking imports or stale line numbers—often because <strong>no single turn</strong> holds both full files plus the diff intent.</li>
+        <li><strong>Over-truncated errors.</strong> A 50-line stack trace becomes <strong>two lines</strong> in the window; the model "fixes" the wrong layer because the <strong>middle frames</strong> (where the bug actually lives) were dropped by summarization or left scrollback.</li>
+      </ul>
+
+      <h3>Mitigations that actually work at this scale</h3>
+      <ol>
+        <li><strong>Aggressive summarization</strong> — Replace raw logs with <strong>structured deltas</strong>: error line + hypothesis + next experiment—not full stderr.</li>
+        <li><strong>Selective reading</strong> — Pull <strong>ranges</strong> (functions, classes) instead of whole files. Prefer symbols and line spans.</li>
+        <li><strong>External memory</strong> — Files on disk, issue trackers, pinned notes the agent re-reads <strong>intentionally</strong> each turn—not assumed recall.</li>
+        <li><strong>Single-tool turns</strong> — One large observation per step reduces simultaneous eviction pressure.</li>
+        <li><strong>Short plans in text</strong> — A three-bullet plan <strong>re-stated after each tool call</strong> fights eviction cheaply (human-like redundancy).</li>
+      </ol>
+    </section>
+    <hr />
+
+    <section id="medium-context">
+      <h2>3. What Happens at Medium Context (32k–64k)</h2>
+      <p>This band is the <strong>modern sweet spot</strong> for interactive agents: enough space for several artifacts and a real conversation—<strong>but still finite</strong>.</p>
+
+      <h3>Capacity intuition</h3>
+      <ul>
+        <li><strong>5–10 modest files</strong> (each ~200–400 lines) may fit <strong>alongside</strong> system + tools + chat—until tool outputs balloon.</li>
+        <li><strong>15–20 substantive turns</strong> can remain coherent <strong>if</strong> tool payloads stay disciplined. One undisciplined dump resets the calculus.</li>
+      </ul>
+
+      <h3>"Lost in the middle"</h3>
+      <p><strong>Liu et al.</strong> evaluated long-context models by placing a <strong>needle fact</strong> at different positions inside filler documents and measuring retrieval accuracy; performance was <strong>highest when evidence appeared near the beginning or end</strong> of the context and <strong>sagged in the middle</strong>, yielding a <strong>U-shaped</strong> position-error curve—hence the phrase "lost in the middle" <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>. That pattern is <strong>not</strong> only about toy needles: any <strong>procedural rule</strong>, <strong>security constraint</strong>, or <strong>numeric constant</strong> buried between two large blobs is a <strong>middle</strong> candidate for weak recall even when the model "fits" the window in token count.</p>
+      <p>Practical symptoms:</p>
+      <ul>
+        <li>Instructions buried <strong>between</strong> two huge code dumps get skipped.</li>
+        <li>Middle-placed "do not do X" clauses fail more often than identical clauses at <strong>start</strong> or <strong>end</strong>.</li>
+      </ul>
+
+      <h3>Mitigations</h3>
+      <ul>
+        <li><strong>Prime + anchor:</strong> Put immutable constraints <strong>early</strong> (identity, safety, core task).</li>
+        <li><strong>Recency bias deliberately:</strong> Put <strong>the decisive facts + immediate question + acceptance criteria</strong> <strong>late</strong>, immediately before the assistant generates.</li>
+        <li><strong>Repeat critical deltas</strong> after large inserts (tool outputs), because the middle "sags" <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>.</li>
+      </ul>
+    </section>
+    <hr />
+
+    <section id="large-context">
+      <h2>4. What Happens at Large Context (128k–200k)</h2>
+
+      <h3>Whole-repo illusion</h3>
+      <p>For <strong>small projects</strong>, you can sometimes inline <strong>an entire codebase + README + tests</strong>. That unlocks holistic refactors—but introduces <strong>new failure modes</strong>.</p>
+
+      <h3>Quadratic attention cost (conceptual)</h3>
+      <p>Multi-head self-attention scores <strong>every position against every other position</strong> in the layer's window (masked as appropriate); attention maps are built from <strong>query–key</strong> products scaled by head dimension <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.1. A <strong>single layer</strong>, ignoring implementation fusion, therefore touches <strong>about \(L^2\)</strong> (really \(\Theta(L^2 \cdot h)\) through head dimension and batching details) dot-product interactions across the sequence; stacking layers <strong>multiplies cost</strong> per forward step.</p>
+      <p>Thumb rule (attention-dominated regimes):</p>
+      <ul>
+        <li><strong>128k vs 32k</strong> ⇒ ratio <strong>\((128/32)^2 = 16\)</strong> times the pairwise attention work <strong>before</strong> tricks like sliding windows, sparsity, or hybrid architectures.</li>
+        <li><strong>4k → 8k</strong> doubles \(L\) but yields <strong>~4×</strong> attention FLOPs in the same naive accounting; <strong>64k → 128k</strong> is also <strong>4×</strong> FLOPs—each doubling of context is a <strong>quadrupling</strong> of dense pairwise work until blocked sparsity or linear-attention approximations change the scaling.</li>
+      </ul>
+      <p>FlashAttention-style IO-aware kernels <strong>do not remove</strong> asymptotic \(\Theta(L^2)\) work for full dense attention; they reduce <strong>memory traffic</strong> and constants so larger \(L\) becomes feasible on chips.</p>
+      <p>Providers absorb this via hardware, batching, optimized kernels, and architecture variants—but <strong>your latency and dollar burn still track super-linear growth</strong>.</p>
+
+      <h3>Quality vs. position</h3>
+      <p>Even when <strong>tokens fit</strong>, models often exhibit <strong>positional degradation</strong>: factual stitching and long-range dependency accuracy weaken far from training priors. Symptoms reported in practice:</p>
+      <ul>
+        <li>By <strong>~50k+ tokens</strong> in a single stuffed context, <strong>needle-in-haystack</strong> style recall can dip depending on model family—don't assume uniform reliability across positions <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>.</li>
+      </ul>
+
+      <h3>When 128k still isn't enough</h3>
+      <ul>
+        <li><strong>Monorepos</strong> with millions of lines—always out-of-window.</li>
+        <li><strong>Long-running agents</strong> with weeks of history—must externalize.</li>
+        <li><strong>Massive traces</strong> (full CI logs, gigantic JSON)—never belong inline raw.</li>
+      </ul>
+      <p><strong>Rule:</strong> Large context <strong>does not remove</strong> the need for retrieval and summarization—it <strong>delays</strong> the pain.</p>
+    </section>
+    <hr />
+
+    <section id="kv-cache">
+      <h2>5. KV-Cache — Why Context Has a Memory Cost</h2>
+      <p>During autoregressive decoding, the model <strong>reuses</strong> previously computed Key and Value projections so it doesn't recompute them for earlier tokens. Those tensors are materialized as the <strong>KV-cache</strong>. Serving systems often store those entries in <strong>paged non-contiguous blocks</strong> (like an OS virtual memory map) so variable-length sequences can batch together without huge pre-allocated holes <a href="https://arxiv.org/abs/2309.06180">[VLLM-2023]</a>.</p>
+
+      <h3>What is stored</h3>
+      <p>At each transformer layer and for each token position already seen, you typically cache <strong>K</strong> and <strong>V</strong> tensors (with Grouped-Query Attention, <strong>KV heads</strong> may be fewer than query heads).</p>
+      <p>Concretely, for <strong>per-layer</strong> cached activations over a <strong>batch of size 1</strong>, shapes are often summarized as <strong>K, V</strong> each <strong>[L, n<sub>kv</sub>, d<sub>head</sub>]</strong> in some layout (implementation-dependent; frameworks may fuse batch or transpose). Stacked across <strong><code>n_layers</code></strong> layers, total KV state is <strong>\(2 \times n_{\text{layers}}\)</strong> such tensors (one <strong>K</strong> and one <strong>V</strong> per layer). Query vectors for the <strong>new</strong> token are <strong>[1, n<sub>q</sub>, d<sub>head</sub>]</strong> (or broadcast via GQA to match <strong>n<sub>kv</sub></strong>); they attend against the <strong>full length‑L</strong> <strong>K</strong> slice kept hot in VRAM. Very long \(L\) therefore grows <strong>KV footprint ~linearly in L</strong> but also drives <strong>more attention math per decode step</strong> against that full history.</p>
+
+      <h3>First-principles size formula</h3>
+      <p>Let:</p>
+      <ul>
+        <li>\(L\) = <strong>context length</strong> (prompt + generated so far),</li>
+        <li>\(n_{\text{layers}}\) = number of layers,</li>
+        <li>\(n_{\text{kv}}\) = <strong>KV heads per layer</strong> (after GQA),</li>
+        <li>\(d_{\text{head}}\) = <strong>head dimension</strong>,</li>
+        <li><strong>2</strong> accounts for <strong>both K and V</strong>,</li>
+        <li>\(\texttt{bytes}\) = bytes per element (FP16 = 2, BF16 = 2, FP8 = 1).</li>
+      </ul>
+      <p>Approximate KV-cache memory:</p>
+      \[
+      \text{KV bytes} \approx n_{\text{layers}} \times L \times 2 \times n_{\text{kv}} \times d_{\text{head}} \times \texttt{bytes}
+      \]
+      <p>Constants hidden in this abstraction (batch size &gt; 1, alignment/padding, speculative decoding caches, MoE routing overhead) can add <strong>10–40%+</strong> in real runtimes—treat this as <strong>engineering estimate</strong>, not accounting-grade truth.</p>
+
+      <h3>Worked example: ~70B-class stack at 128k (FP16-ish)</h3>
+      <p>Plausible ballpark (exact counts vary by checkpoint):</p>
+      <ul>
+        <li>\(n_{\text{layers}} = 80\)</li>
+        <li>\(n_{\text{kv}} = 8\) (GQA)</li>
+        <li>\(d_{\text{head}} = 128\)</li>
+        <li>\(L = 131{,}072\)</li>
+        <li>FP16/BF16 \(\Rightarrow\) <strong>2 bytes</strong></li>
+      </ul>
+      \[
+      80 \times 131072 \times 2 \times 8 \times 128 \times 2 \;\approx\; 4.3\times10^{10}\ \text{bytes} \;\approx\; \mathbf{40\ GB}
+      \]
+      <p>That sits <strong>on top of weights</strong>, activations, optimizer states (training), CUDA graphs, OS overhead, and concurrency padding.</p>
+
+      <h3>Why VRAM caps practical context locally</h3>
+      <p>On a <strong>24 GB consumer GPU</strong>, even if the weight checkpoint fits via quantization, <strong>full-speed long-context inference may be impossible</strong> without aggressive KV shrinking—hence local stacks advertising <strong>128k architectural support</strong> but defaulting to <strong>4k–8k</strong> in interactive apps.</p>
+      <p>Quick sanity check against the <strong>worked example above</strong>: <strong>~40 GB</strong> KV at <strong>128k</strong> for a <strong>70B-class</strong> FP16-ish stack sits <strong>above</strong> a <strong>24 GB</strong> card; <strong>before</strong> counting weights, CUDA context, and decode workspace. If weights consume <strong>~35–40 GB</strong> in FP16 but <strong>~10–18 GB</strong> in <strong>4-bit GPTQ / GGUF</strong> layouts <a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a>, <a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a>, you may <strong>just</strong> fit weights—but KV still grows <strong>with \(L\)</strong> at <strong>full precision</strong> unless you also <strong>quantize or page KV off-device</strong>. Dropping to <strong>8k</strong> on the same recipe shrinks KV by <strong>\(128/8 = 16\times\)</strong> in that linear-in-\(L\) term, often reclaiming <strong>tens of GB</strong>—the difference between <strong>booting at all</strong> and OOM thrash.</p>
+
+      <h3>KV-cache quantization (FP8, INT8)</h3>
+      <p>Quantizing cached K/V to <strong>FP8/INT8</strong> roughly divides KV footprint by <strong>2–4×</strong> versus FP16—often with modest perplexity impact—unlocking longer \(L\) at fixed VRAM. This interacts with <strong>flash attention</strong>, <strong>paged KV</strong>, and <strong>prefix caching</strong> strategies used in servers <a href="https://arxiv.org/abs/2309.06180">[VLLM-2023]</a>.</p>
+      <p><strong>Weights</strong> and <strong>activations/KV</strong> respond differently: post-training <strong>weight-only</strong> INT4 schemes (GPTQ-class) shrink checkpoints but leave you to decide whether <strong>KV stays BF16</strong> or joining quantization <a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a>; <strong>llama.cpp</strong> documents practical KV memory with various <strong>GGML/GGUF</strong> quantization tags so you can compare <strong>Q4_K_M</strong> weight runs with expected KV side costs before picking a context knob <a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a>. Precision <strong>mismatches</strong> (low-bit weights + high-bit cache or vice versa) are a recurring integration footgun: always profile <strong>end-to-end</strong> VRAM after enabling KV FP8/INT8, not just the weight file size.</p>
+    </section>
+    <hr />
+
+    <section id="extending-effective-context">
+      <h2>6. Strategies for Extending Effective Context</h2>
+      <p>"Effective context" means <strong>relevant facts reliably influence the next token</strong>—not merely "fits when gzip-compressed."</p>
+
+      <h3>Retrieval-Augmented Generation (RAG)</h3>
+      <p>Retrieve <strong>small</strong>, task-relevant passages instead of pasting the universe.</p>
+      <ul>
+        <li>In tooling ecosystems, <strong>semantic codebase search</strong> is <strong>RAG-shaped</strong>: embed/query/select chunks first; <strong>read file slices</strong> second.</li>
+      </ul>
+      <p>Design principles:</p>
+      <ul>
+        <li><strong>Small chunks</strong> with overlap + stable IDs (path + symbol + line span).</li>
+        <li><strong>Hybrids</strong>: lexical filters + embeddings + rerankers for code.</li>
+      </ul>
+      <p><strong>Retrieval quality = context quality:</strong> garbage chunks become <strong>confident wrong answers</strong>. Budget time for <strong>metadata</strong> (path, commit, symbol) in every chunk you inject so the model can cite provenance. Re-query when the task shifts ("refactor auth" vs "fix flaky test") instead of reusing the first embedding hit list—stale RAG is just <strong>well-formed distraction</strong> inside the same \(N_{\max}\).</p>
+
+      <h3>Summarization chains</h3>
+      <p>External rolling summaries with <strong>schema</strong>:</p>
+      <ul>
+        <li><code>Goal</code>, <code>Constraints</code>, <code>Decisions</code>, <code>OpenQuestions</code>, <code>NextActions</code>.</li>
+      </ul>
+      <p>Each turn: append compact deltas—never grow raw logs unbounded inside context.</p>
+      <p>Summaries should be <strong>loss-aware</strong>: explicitly record <strong>numeric IDs</strong> (ticket numbers, error codes, commit SHAs) and <strong>verbatim strings</strong> that must not drift (API paths, env var names). If the model must <strong>re-verify</strong> a fact, the summary should say <strong>where</strong> to re-read ("see <code>auth.rs</code> <code>validate_token</code>") rather than paraphrasing code. Rotating summaries work best when <strong>one owner</strong> (or prompt block) defines the schema so different turns don't invent incompatible headings.</p>
+
+      <h3>Hierarchical delegation</h3>
+      <p>Split <strong>planning</strong> from <strong>execution</strong>:</p>
+      <ul>
+        <li>Top-level agent maintains <strong>brief state</strong>.</li>
+        <li>Workers carry <strong>narrow payloads</strong> (single concern), return <strong>compressed artifacts</strong>.</li>
+      </ul>
+      <p>This mimics OS paging: keep hot pages small.</p>
+      <p>Workers should receive <strong>acceptance criteria</strong> and <strong>stop</strong> conditions ("return only diff hunks + test command output summary") so their responses stay compressible. The parent's job is <strong>merge + reconcile</strong>: resolve contradictions, drop duplicate tool traces, and push durable decisions back to external memory. Failure mode to guard against is <strong>shadow state</strong>—two workers each believing a different file version because neither saw the other's context; fix with <strong>explicit handoff blobs</strong> (paths + versions + assumptions).</p>
+
+      <h3>Structured external memory</h3>
+      <p>Beyond ephemeral chat:</p>
+      <ul>
+        <li><strong>Todo lists</strong> with statuses → persistent intent anchors across turns.</li>
+        <li>Issue trackers, ADRs, <code>NOTES.md</code> files intentionally re-ingested.</li>
+      </ul>
+      <p>Machinery matters less than <strong>discipline</strong>: external memory only helps if it's <strong>read back</strong> before decisions.</p>
+      <p>Treat external files as <strong>APIs</strong>: stable field names, timestamps, and "last verified" notes beat narrative paragraphs. For agents, a <strong>short mandatory pre-read</strong> step (even one tool call) before edits prevents "I assumed the on-disk todo was still accurate." Large binaries and screenshots don't belong in git memory—<strong>text states</strong> compress and diff; everything else tends to bloat re-ingestion.</p>
+
+      <h3>Sliding window with anchors</h3>
+      <p>Maintain:</p>
+      <ul>
+        <li><strong>Pinned prefix</strong> (identity + hard constraints),</li>
+        <li><strong>Rolling middle</strong> (recent work),</li>
+        <li><strong>Pinned suffix</strong> (immediate instruction).</li>
+      </ul>
+      <p>Middle truncates; anchors survive—fight lost-middle effects <strong>by design</strong> <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>. Architectural sliding windows (e.g., local attention over a subset of past tokens) also appear in some open models to bound compute <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a>; <strong>orchestrator-side</strong> pinning is complementary—you still decide <strong>which raw evidence</strong> earns a slot inside whatever the model can attend.</p>
+      <p>When the middle rolls, <strong>re-insert critical excerpts</strong> if they mattered (re-open a function body, re-paste a failing assertion). The <strong>suffix pin</strong> should repeat <strong>verbs</strong> ("run <code>cargo test -p foo</code>", "do not touch migration files") because recency bias is real—make the last lines the <strong>command runway</strong>.</p>
+
+      <h3>Chunked processing for large files</h3>
+      <p>Pipeline:</p>
+      <ol>
+        <li>Outline (symbols/sections),</li>
+        <li>Targeted reads,</li>
+        <li>Patch application with verification,</li>
+        <li>Never "whole-file unless necessary."</li>
+      </ol>
+      <p>Chunking reduces <strong>attention load</strong> on humans and models alike: each hop should <strong>close a decision</strong> ("which module owns this?", "which branch is wrong?") before expanding scope. For <strong>search-heavy</strong> coding, the <strong>generate-and-filter</strong> pattern—sample or explore multiple localized edits, then <strong>test or statically check</strong> and discard failures—extends useful work when any single attempt would blow the window <a href="https://arxiv.org/abs/2203.07814">[ALPHACODE-2022]</a>. Always <strong>re-read</strong> touched regions after apply; line anchors shift and truncated contexts amplify merge risk.</p>
+    </section>
+    <hr />
+
+    <section id="fundamental-constraint">
+      <h2>7. Context Window — The Fundamental Constraint</h2>
+
+      <h3>Visibility = capability</h3>
+      <p>The model has <strong>no magical side channel</strong> to your repository, terminal history, or yesterday's chat unless <strong>some process puts bytes into the token stream</strong>.</p>
+      <p><strong>Visibility is binary at decode:</strong> either the bytes are <strong>in the attending span</strong> (possibly occluded by ordering effects) or they are <strong>not</strong>—there is no gradient of "vaguely remembered from last week." Tooling that streams <strong>file watchers</strong>, <strong>CI status</strong>, or <strong>search hits</strong> is converting latent world state into <strong>fresh tokens</strong>; skipping that step means the model operates <strong>as if</strong> the world were frozen at the last message.</p>
+
+      <h3>If it's not in context, it doesn't exist</h3>
+      <p>This produces brutal engineering implications:</p>
+      <ul>
+        <li>Correct architecture diagrams <strong>in your head</strong> don't transfer—only what's <strong>materialized</strong>.</li>
+        <li>The model's alignment and IQ are <strong>conditional on observation</strong>.</li>
+        <li>Debugging agent failures often reduces to <strong>truncation, occlusion, or mis-ordering</strong>—not "it isn't smart."</li>
+      </ul>
+      <p>Phrased operationally: <strong>claims without token presence are invalid.</strong> If the acceptance test text, rollback procedure, or SLO number never entered the stream—or entered only to be pushed out by a verbose tool dump—the failure is <strong>logistics</strong>, not capability. Favor <strong>small proofs</strong> over long lore: a one-line counterexample beats a paragraph of architecture theory the model can no longer see.</p>
+
+      <h3>The hierarchy of leverage</h3>
+      <p>When prioritizing engineering effort on agent systems:</p>
+      <ol>
+        <li><strong>What gets into context</strong> (retrieval, summarization, pinning order),</li>
+        <li><strong>How it's structured</strong> (schemas beat prose walls),</li>
+        <li><strong>How tools slice reality</strong> (ranges, filters, incremental observation),</li>
+        <li><strong>Only then</strong> model choice and sampling tweaks.</li>
+      </ol>
+
+      <h3>Closing doctrine</h3>
+      <p><strong>Context is the bottleneck.</strong> Training scales capabilities <strong>within</strong> what can be attended <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a>; products scale reliability <strong>by shaping what is attended to.</strong> Design systems assuming the window is <strong>always scarce</strong>, even when marketing says otherwise—<strong>length statutes</strong> on papers like Llama 3 <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a> or Qwen2 <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a> describe <strong>upper bounds</strong>, not guarantees that your <strong>GPU</strong>, <strong>latency</strong>, or <strong>prompt packing</strong> can sustain them every turn.</p>
+    </section>
+    <hr />
+
+    <section id="cheat-sheet">
+      <h2>Quick cheat sheet</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Window</th><th>Expect</th></tr></thead>
+          <tbody>
+            <tr><td>4k–8k</td><td>Frequent eviction; single artifact focus; aggressive summarization</td></tr>
+            <tr><td>32k–64k</td><td>Multi-file possible; watch lost-middle <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>; anchor ends</td></tr>
+            <tr><td>128k–200k</td><td>Holistic reads expensive; super-linear cost; positional degradation risk</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><strong>VRAM:</strong> KV-cache grows ~linearly with \(L\) per layer × heads × precision—long contexts explode <strong>local</strong> viability before cloud pricing hurts enough to discipline behavior; paging and quantization change constants, not the need to budget \(L\) <a href="https://arxiv.org/abs/2309.06180">[VLLM-2023]</a>, <a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a>.</p>
+      <p><strong>Operational mantra:</strong> <em>Retrieve narrow, write short, pin critical truth at both ends, externalize the rest.</em></p>
+    </section>
+    <hr />
+
+    <section id="sources">
+      <h2>Sources</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Topic</th></tr></thead>
+          <tbody>
+            <tr><td><a href="https://arxiv.org/abs/2203.07814"><code>[ALPHACODE-2022]</code></a></td><td>Generate-and-filter coding at scale</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/2210.17323"><code>[GPTQ-2023]</code></a></td><td>Post-training weight quantization</td></tr>
+            <tr><td><a href="https://github.com/ggerganov/llama.cpp"><code>[LLAMA-CPP]</code></a></td><td>GGUF/GGML inference and KV memory practice</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td><td>Llama 3 context lengths and architecture</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/2307.03172"><code>[LOST-MIDDLE-2023]</code></a></td><td>Long-context position effects ("lost in the middle")</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a></td><td>Mistral 7B window and sliding-window attention</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a></td><td>Qwen2 context-length family</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a></td><td>Attention mechanism and scaling</td></tr>
+            <tr><td><a href="https://arxiv.org/abs/2309.06180"><code>[VLLM-2023]</code></a></td><td>PagedAttention / KV-cache memory management</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="references">
+        <h3>Further Reading</h3>
+        <ul>
+          <li><a href="https://arxiv.org/abs/2407.21783">The Llama 3 Herd of Models</a> — cited for native and extended context limits.</li>
+          <li><a href="https://arxiv.org/abs/2310.06825">Mistral 7B</a> — 8k window and sliding-window attention in open models.</li>
+          <li><a href="https://arxiv.org/abs/2407.10671">Qwen2 Technical Report</a> — context-length family across model sizes.</li>
+          <li><a href="https://arxiv.org/abs/2307.03172">Lost in the Middle: How Language Models Use Long Contexts</a> — U-shaped recall and middle-position weakness.</li>
+          <li><a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a> — attention cost scaling with sequence length.</li>
+          <li><a href="https://arxiv.org/abs/2309.06180">Efficient Memory Management for Large Language Model Serving with PagedAttention</a> — KV-cache paging in serving systems.</li>
+          <li><a href="https://arxiv.org/abs/2210.17323">GPTQ: Accurate Post-Training Quantization</a> — weight quantization when budgeting VRAM vs context.</li>
+          <li><a href="https://github.com/ggerganov/llama.cpp">llama.cpp — LLM inference in C/C++</a> — practical KV and GGUF memory behavior locally.</li>
+          <li><a href="https://arxiv.org/abs/2203.07814">Competition-Level Code Generation with AlphaCode</a> — generate-and-filter pattern for search-heavy coding.</li>
+        </ul>
+      </div>
+      <p>See <a href="../audit/sources.html">audit/SOURCES.md</a> for full citations, URLs, and additional references.</p>
+    </section>
+  </main>
+  <footer>
+    AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a>
+  </footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

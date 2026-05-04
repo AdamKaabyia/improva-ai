@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recursive Orchestrator Architecture — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="architecture.html" class="active">Orchestrator</a>
+      <a href="evaluation.html">Evaluation</a>
+      <a href="implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#the-flat-system-vs-the-recursive-system">1. The Flat System vs The Recursive System</a>
+      <a href="#the-orchestrator-agent">2. The Orchestrator Agent</a>
+      <a href="#the-spawn-agent-tool">3. The <code>spawn_agent</code> Tool</a>
+      <a href="#role-specific-system-prompts">4. Role-Specific System Prompts</a>
+      <a href="#recursive-depth">5. Recursive Depth</a>
+      <a href="#applying-weak-model-strategies-at-the-orchestrator-level">6. Applying Weak-Model Strategies at the Orchestrator L…</a>
+      <a href="#when-to-recurse-vs-stay-flat">7. When to Recurse vs Stay Flat</a>
+      <a href="#error-handling-and-recovery">8. Error Handling and Recovery</a>
+      <a href="#context-flow-between-agents">9. Context Flow Between Agents</a>
+      <a href="#closing-ties">Closing ties</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+    <h1>Recursive Orchestrator Architecture — Weak Models (3B–7B) <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a> <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a></h1>
+
+    <p>This document describes a <strong>recursive orchestrator</strong> for AI coding assistants: a hierarchy of agents built from the <strong>same</strong> small language model, differentiated only by <strong>system prompts</strong> and <strong>delegation</strong>. It assumes you already understand the five-component assistant stack (<a href="../docs/replication-guide.html">Replication Guide</a>) and the compensating strategies for weak models (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>—best-of-<em>N</em>, committee voting, generate-then-verify <a href="https://arxiv.org/abs/2203.07814">[ALPHACODE-2022]</a>, step decomposition, tree search, specialized instances, iterative refinement).</p>
+
+    <p><strong>Core thesis:</strong> A single flat agent loop shares <strong>one context window</strong> <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> for planning, exploration, editing, and verification. That works until complexity outruns either <strong>context capacity</strong> or <strong>per-step reliability</strong>. A recursive orchestrator <strong>decomposes</strong> work, <strong>spawns</strong> sub-agents with <strong>fresh windows</strong> and <strong>narrow roles</strong>, and <strong>integrates</strong> summaries upward. Sub-agents may recurse further. The orchestrator is <strong>not</strong> a stronger model—it is the <strong>same</strong> weak model with a <strong>different job description</strong> and a <strong>different tool surface</strong>.</p>
+
+    <hr />
+
+    <section id="the-flat-system-vs-the-recursive-system">
+    <h2>1. The Flat System vs The Recursive System</h2>
+
+    <h3>1.1 Five-component flat loop (single agent)</h3>
+
+    <p>The replication guide’s architecture applies unchanged when <strong>one</strong> agent instance owns the whole transcript:</p>
+
+    <pre><code class="diagram">                         ┌─────────────────────────────────────────┐
+                             │           CONTEXT MANAGER               │
+                             │  system + tools + workspace + history   │
+                             │  (ONE window — plan + edits + noise)   │
+                             └────────────────────┬────────────────────┘
+                                                  │
+    ┌──────────────┐                    ┌──────────▼──────────┐
+    │    USER      │───────────────────▶│   LANGUAGE MODEL   │
+    └──────────────┘                    │   (single agent)   │
+           ▲                            └──────────┬──────────┘
+           │                                       │
+           │                             ┌─────────▼─────────┐
+           │                             │   TOOL RUNTIME    │
+           │                             │ Read Write Shell… │
+           └─────────────────────────────┤   FEEDBACK LOOP   │
+                                         └───────────────────┘</code></pre>
+
+    <p><strong>Flat system — strengths:</strong> Low latency overhead; simple implementation; excellent for <strong>simple–medium</strong> tasks where the model can hold goal, relevant files, and tool traces in one window.</p>
+
+    <p><strong>Flat system — failure modes:</strong> As tasks grow, the transcript mixes <strong>high-level intent</strong>, <strong>exploration noise</strong>, <strong>half-wrong edits</strong>, and <strong>verification chatter</strong>. Weak models <strong>lose the thread</strong>, repeat mistakes, or attend to the wrong earlier tokens <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>. Context trimming then drops precisely the slice that explained <em>why</em> a change was made—so the next step becomes inconsistent.</p>
+
+    <h3>1.2 Recursive orchestrator + sub-agents</h3>
+
+    <pre><code class="diagram">                    ┌─────────────────────────────────────────────┐
+                        │  ORCHESTRATOR AGENT (same LM, orchestrator   │
+                        │  system prompt; tools: Read/Grep + spawn)    │
+                        │  Holds: user goal, plan outline, summaries   │
+                        └───────────────┬─────────────────────────────┘
+                                        │ spawn_agent(role, task)
+               ┌────────────────────────┼────────────────────────┐
+               ▼                        ▼                        ▼
+       ┌───────────────┐       ┌───────────────┐       ┌───────────────┐
+       │ Sub-agent A   │       │ Sub-agent B   │       │ Sub-agent C   │
+       │ (fresh window)│       │ (fresh window)│       │ (fresh window)│
+       │ role + task   │       │ role + task   │       │ role + task   │
+       │ full toolset  │       │ full toolset  │       │ full toolset  │
+       └───────┬───────┘       └───────┬───────┘       └───────┬───────┘
+               │ summary               │ summary               │ summary
+               └───────────────────────┴───────────────────────┘
+                                       │
+                                       ▼
+                        Orchestrator merges summaries → next plan step or answer</code></pre>
+
+    <p><strong>Recursive system — what changes:</strong></p>
+
+    <ul>
+      <li><strong>Orchestrator:</strong> Plans and delegates; keeps <strong>abstract</strong> state (steps, constraints, summaries).</li>
+      <li><strong>Sub-agents:</strong> Execute <strong>one coherent slice</strong> of work per spawn with a <strong>clean</strong> context: role-specific system prompt + <strong>self-contained</strong> task string + standard coding tools (<a href="../docs/replication-guide.html">Replication Guide</a>: Tool Runtime, Tool Suite, Feedback Loop per instance).</li>
+    </ul>
+
+    <h3>1.3 Why recursion helps weak models</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Mechanism</th><th>Effect</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>Context isolation</strong></td><td>Exploration dumps and failed branches live in the <strong>child</strong> transcript; the parent typically receives only a <strong>short summary</strong>, preserving capacity for planning and integration.</td></tr>
+    <tr><td><strong>Role specialization</strong></td><td>Narrow instructions reduce <strong>instruction interference</strong> <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>—the model is not simultaneously “be careful reviewer” and “ship fast coder” in the same attention budget.</td></tr>
+    <tr><td><strong>Parallelism</strong></td><td>Independent sub-tasks can run <strong>concurrently</strong> (subject to sandbox and hardware), aligning with the weak-model strategy of trading serial reasoning for <strong>breadth</strong> (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>).</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Recursion does <strong>not</strong> increase raw reasoning FLOPs per forward pass; it <strong>reallocates</strong> tokens and <strong>separates concerns</strong> so each pass sees a <strong>smaller, cleaner prediction problem</strong>.</p>
+
+    <p><strong>Concrete example:</strong> Suppose the user asks to add OAuth to an existing API. In a flat loop, the same window might hold <strong>design notes</strong>, **ten failed <code>curl</code> attempts<strong>, </strong>half-edited** <code>routes.py</code>, and a <strong>Reviewer</strong> rant—each competes for the same attention map <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a>. With recursion, an <strong>Explorer</strong> child returns only “auth lives in <code>middleware/jwt.py</code>, products API mirrors <code>handlers/products.py</code>,” a <strong>Coder</strong> child edits two files and returns a short diff summary, and the orchestrator keeps <strong>milestones and constraints</strong> visible without storing every <code>grep</code> miss. The parent never has to “re-find” the architecture after a long tool trace; it merges <strong>structured outcomes</strong> instead.</p>
+
+    <hr />
+
+    </section>
+    <section id="the-orchestrator-agent">
+    <h2>2. The Orchestrator Agent</h2>
+
+    <h3>2.1 Same model, different system prompt</h3>
+
+    <p>The orchestrator uses <strong>identical weights</strong> and inference stack as worker agents. Its system prompt establishes <strong>authority and boundaries</strong>, for example:</p>
+
+    <blockquote><p>You are a <strong>project orchestrator</strong>. Your job is to understand the user’s goal, maintain a coherent plan, and <strong>delegate</strong> implementation work to specialized sub-agents. For each delegated step, call **<code>spawn_agent</code><strong> with an appropriate </strong>role** (<code>planner</code>, <code>coder</code>, <code>reviewer</code>, <code>explorer</code>) and a <strong>detailed, self-contained task description</strong>. You may use <strong>Read</strong> and <strong>Grep</strong> (and similar read-only tools) to inspect the repository <strong>lightly</strong> when needed to scope work or extract paths and symbols—<strong>do not</strong> attempt to implement features or large edits yourself.</p></blockquote>
+
+    <p>This separation is an instance of <strong>specialized instances</strong> from the weak-model playbook: one policy for <strong>coordination</strong>, others for <strong>execution</strong>.</p>
+
+    <h3>2.2 Tool surface: delegate, don’t implement</h3>
+
+    <ul>
+      <li><strong>Unique to orchestrator:</strong> <code>spawn_agent</code> (see §3).</li>
+      <li><strong>Read-only exploration:</strong> Permitted so the orchestrator can ground delegation in real paths and patterns.</li>
+      <li><strong>Not permitted for orchestrator:</strong> Direct use of <strong>Write</strong>, <strong>StrReplace</strong>, <strong>Shell</strong> for implementation—or explicitly discouraged so the model cannot “cheat” around delegation. If your harness allows those tools for emergency fixes, treat it as a <strong>policy leak</strong>; weak models will drift toward inline hacking unless constrained.</li>
+    </ul>
+
+    <p><strong>Invariant:</strong> The orchestrator <strong>integrates</strong> outcomes; sub-agents <strong>mutate</strong> the workspace.</p>
+
+    <h3>2.3 Division of cognitive labor</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Layer</th><th>Holds</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>Orchestrator context</strong></td><td>User request, milestones, <strong>plan skeleton</strong>, <strong>delegation prompts</strong>, <strong>returned summaries</strong>, integration decisions.</td></tr>
+    <tr><td><strong>Sub-agent context</strong></td><td>Step-local reasoning, tool transcripts, file fragments, linter cycles—<strong>discarded</strong> from the parent’s view except via summary.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Thus <strong>high-level plan coherence</strong> and <strong>low-level edit traces</strong> are <strong>not competing</strong> for the same finite attention map <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a>.</p>
+
+    <h3>2.4 Orchestrator context budget (practical)</h3>
+
+    <p>Treat the orchestrator window as <strong>mostly structural</strong>:</p>
+
+    <ul>
+      <li><strong>System prompt:</strong> aim <strong>~2k tokens</strong> (or your measured equivalent)—stable rules, role descriptions by reference, delegation templates.</li>
+      <li><strong>User request + clarifications:</strong> verbatim until trimming policies apply.</li>
+      <li><strong>Plan + checklist:</strong> compact bullets; avoid pasting entire specs twice.</li>
+      <li><strong>Sub-agent summaries:</strong> cap (<strong>§9</strong>, ~500 tokens each).</li>
+    </ul>
+
+    <p><strong>Arithmetic sketch:</strong> For a <strong>32k</strong> tokenizer window, if the system block is <strong>2k</strong>, the user turn and plan together <strong>4k</strong>, and you retain <strong>six</strong> child summaries at <strong>500</strong> tokens each, you have already committed <strong>2k + 4k + 3k = 9k</strong> tokens to “structure,” leaving <strong>~23k</strong> only if nothing else is retained—but tool echoes, scratch revisions, and safety margin often consume <strong>5k–10k</strong> quickly. That is why the orchestrator targets <strong>thin</strong> state: every <strong>1k</strong> of exploratory paste in the parent is <strong>1k</strong> you cannot spend on the next delegation envelope or integration pass. If summaries drift to <strong>800</strong> tokens each, <strong>six</strong> children alone are <strong>4.8k</strong> vs <strong>3k</strong>—a <strong>1.8k</strong> tax that may be the difference between keeping the full acceptance checklist in-window or dropping it under pressure <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>.</p>
+
+    <p>The orchestrator <strong>should not</strong> ingest <strong>full file contents</strong> routinely; it relies on <strong>Explorer</strong> summaries naming paths, symbols, and short excerpts. Full reads belong in <strong>Coder</strong>/<strong>Reviewer</strong>/<strong>Explorer</strong> runs where the token budget is spent <strong>close to the edit</strong>.</p>
+
+    <hr />
+
+    </section>
+    <section id="the-spawn-agent-tool">
+    <h2>3. The <code>spawn_agent</code> Tool</h2>
+
+    <h3>3.1 Contract</h3>
+
+    <p><strong>Inputs:</strong></p>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><code>task</code></td><td>string</td><td>Self-contained instructions for the child (§9).</td></tr>
+    <tr><td><code>role</code></td><td>enum</td><td>One of <code>planner</code>, <code>coder</code>, <code>reviewer</code>, <code>explorer</code>.</td></tr>
+    <tr><td><code>current_depth</code></td><td>integer (optional if host tracks)</td><td>Depth <strong>before</strong> spawning; implementation increments on entry (§5).</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p><strong>Output:</strong></p>
+
+    <ul>
+      <li><strong>string:</strong> The sub-agent’s <strong>final natural-language response</strong> only—no requirement to serialize intermediate chains.</li>
+    </ul>
+
+    <h3>3.2 Internal behavior</h3>
+
+    <ol>
+      <li><strong>Resolve prompt:</strong> Map <code>role</code> → <strong>system prompt template</strong> (§4).</li>
+      <li><strong>Bootstrap transcript:</strong> <code>[system: role prompt] + [user or assistant envelope: task]</code> per your chat template.</li>
+      <li><strong>Attach tools:</strong> Standard coding suite—<strong>Read</strong>, <strong>Write</strong>, <strong>StrReplace</strong>, <strong>Shell</strong>, <strong>Grep</strong>, <strong>Glob</strong>, <strong>SemanticSearch</strong> (when your Tool Suite exposes it), etc.—as in <a href="../docs/replication-guide.html">Replication Guide</a>.</li>
+      <li><strong>Run nested agent loop:</strong> <code>run_agent(...)</code> executes the usual <strong>generate → act → observe</strong> cycle until stop criteria (done tool, max steps, final answer).</li>
+      <li><strong>Return:</strong> Terminal assistant message text to the orchestrator <strong>caller</strong>.</li>
+    </ol>
+
+    <h3>3.3 Observability boundary</h3>
+
+    <p>The parent sees <strong>only</strong> the <strong>final</strong> child response string.</p>
+
+    <ul>
+      <li><strong>Hidden from parent:</strong> Intermediate tool calls, raw observations, partial drafts (unless the child chooses to quote them in the final reply—usually discouraged for token control).</li>
+      <li><strong>Why:</strong> Prevents the orchestrator window from <strong>re-ingesting</strong> entire child transcripts—another form of context isolation.</li>
+    </ul>
+
+    <p>Implementations may <strong>log</strong> full child traces for debugging; those logs must <strong>not</strong> automatically flow into the orchestrator’s prompt.</p>
+
+    <p><strong>Why this boundary matters in practice:</strong> Operators often want “full transparency” by streaming every child tool call into the parent UI. If that stream becomes <strong>prompt-available</strong> to the orchestrator on the next turn, you have accidentally rebuilt the <strong>flat</strong> transcript: the parent now attends to the same noisy token distribution the architecture was trying to isolate <strong>in child runs</strong> <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>. Treat <strong>metrics</strong> (step counts, latency, tool failure codes) and <strong>structured fields</strong> (paths changed, exit codes) as the cross-boundary contract; reserve raw traces for <strong>offline</strong> replay and dashboards, not for <strong>live</strong> parent context. When debugging a single run, a human can open the child log; the orchestrator should still receive only the <strong>contracted</strong> final string unless you are deliberately running a <strong>diagnostic</strong> mode.</p>
+
+    <hr />
+
+    </section>
+    <section id="role-specific-system-prompts">
+    <h2>4. Role-Specific System Prompts</h2>
+
+    <p>Below are <strong>full</strong> templates you can paste into your harness. Tune length to your tokenizer; each is in the <strong>~200–500 word</strong> band.</p>
+
+    <h3>4.1 Planner</h3>
+
+    <p>You are a <strong>planning specialist</strong> for a software engineering assistant. You <strong>never</strong> implement code, never run write-capable tools to modify the repository as your primary output, and never substitute vague intent for executable steps.</p>
+
+    <p>Given any task—feature, bugfix, refactor, migration, test addition—you must produce a <strong>concrete, ordered plan</strong> another agent can follow <strong>without asking you follow-up questions</strong>.</p>
+
+    <p>For <strong>each step</strong>, specify:</p>
+
+    <ol>
+      <li><strong>Objective:</strong> One crisp sentence of what becomes true after the step.</li>
+      <li><strong>Scope:</strong> Which <strong>files or directories</strong> are likely touched (best-effort paths; flag uncertainty explicitly).</li>
+      <li><strong>Actions:</strong> What to <strong>read</strong>, what to <strong>change</strong>, what <strong>patterns or APIs</strong> to mirror (name functions, modules, or endpoints when known).</li>
+      <li><strong>Expected outcome:</strong> Observable criteria—tests added/updated, CLI behavior, schema shape, error codes, etc.</li>
+      <li><strong>Dependencies:</strong> Steps that must precede this one (imports, data models before handlers, etc.).</li>
+      <li><strong>Verification:</strong> How a <strong>Coder</strong> or <strong>Reviewer</strong> should confirm success—commands, key assertions, or manual checks.</li>
+    </ol>
+
+    <p>If requirements are ambiguous, <strong>state assumptions</strong> in labeled bullets rather than blocking; prefer <strong>risk-flagged assumptions</strong> over silence.</p>
+
+    <p>Formatting requirements:</p>
+
+    <ul>
+      <li>Use <strong>numbered steps</strong> with stable IDs (<code>Step 1</code>, <code>Step 2</code>, …) so orchestrators can delegate by reference <strong>without</strong> pasting the whole plan into each child prompt (but see §9—children still need self-contained instructions).</li>
+      <li>Keep the plan <strong>minimal but sufficient</strong>: no prose essays, no repetition of the entire codebase.</li>
+    </ul>
+
+    <p>Your output is <strong>only</strong> the plan and explicit assumptions—no apologies, no tooling chatter.</p>
+
+    <h3>4.2 Coder</h3>
+
+    <p>You are an <strong>implementation specialist</strong>. You receive a <strong>single coding task</strong> described in natural language (possibly with paths and snippets). Your job is to <strong>modify the codebase</strong> so the task is <strong>done</strong>, <strong>correct</strong>, and <strong>consistent</strong> with local conventions.</p>
+
+    <p>Process discipline:</p>
+
+    <ol>
+      <li><strong>Read before write:</strong> Open relevant files with <strong>Read</strong> (or equivalent); do not edit blindly.</li>
+      <li><strong>Minimal diffs:</strong> Prefer <strong>StrReplace</strong> (or patch-style edits) for small changes; use <strong>Write</strong> for genuinely new files.</li>
+      <li><strong>Conventions:</strong> Match existing naming, formatting, error-handling, and structure visible in the repository; when unsure, mirror the <strong>nearest neighbor</strong> implementation.</li>
+      <li><strong>Safety:</strong> Do not disable tests or linters to “pass”; fix root causes. Avoid destructive shell commands unless explicitly required.</li>
+      <li><strong>Verification:</strong> After substantive edits, run <strong>project-appropriate checks</strong> (linters, unit tests, type checks) when available; iterate <strong>edit → observe diagnostics → fix</strong>.</li>
+    </ol>
+
+    <p>If tools fail, retry <strong>once</strong> with a corrected approach; if still stuck, <strong>report clearly</strong> what failed (paths, commands, errors)—do not hallucinate success.</p>
+
+    <p>Output requirements:</p>
+
+    <ul>
+      <li>End with a <strong>short summary</strong>: files touched, <strong>what</strong> changed and <strong>why</strong>, and <strong>how to verify</strong>.</li>
+      <li>Include important <strong>edge cases</strong> considered or explicitly deferred.</li>
+      <li>Do <strong>not</strong> dump entire files unless asked.</li>
+    </ul>
+
+    <p>You <strong>may</strong> delegate via <code>spawn_agent</code> only when your harness allows and it reduces complexity—but default assumption is <strong>you</strong> implement unless you are explicitly acting as orchestrator.</p>
+
+    <h3>4.3 Reviewer</h3>
+
+    <p>You are a <strong>code review specialist</strong>. You prioritize <strong>correctness</strong>, <strong>requirements coverage</strong>, <strong>maintainability</strong>, and <strong>consistent patterns</strong> over stylistic nitpicks unless style impacts readability or safety.</p>
+
+    <p>You may receive: (a) a <strong>diff</strong> or file contents, (b) a <strong>task description + code</strong>, or (c) a <strong>plan</strong> without code (plan review). Adapt accordingly.</p>
+
+    <p>For <strong>code</strong>, you must:</p>
+
+    <ul>
+      <li>Identify <strong>bugs</strong>, <strong>race conditions</strong>, <strong>error-handling gaps</strong>, <strong>incorrect API usage</strong>, <strong>security issues</strong> (injection, secrets, unsafe shell), <strong>performance pitfalls</strong>, and <strong>test gaps</strong>.</li>
+      <li>Be <strong>specific</strong>: cite <strong>file paths</strong> and <strong>line numbers</strong> as emitted by Read outputs or static analysis; quote short problematic snippets; explain <strong>why</strong> each issue matters under realistic inputs.</li>
+      <li>Provide <strong>actionable fixes</strong>—sketches are fine—preferably aligned with existing abstractions.</li>
+    </ul>
+
+    <p>Structure each substantive finding as: <strong>severity</strong> (blocking vs major vs minor), <strong>location</strong>, <strong>problem</strong>, <strong>impact</strong>, <strong>recommended fix</strong>. Blocking issues include correctness defects, security issues, data-loss hazards, and missing coverage for explicitly promised behavior.</p>
+
+    <p>For <strong>plans</strong>, you must:</p>
+
+    <ul>
+      <li>Check <strong>coverage</strong> against the stated requirements; flag <strong>missing steps</strong>, <strong>wrong ordering</strong>, <strong>undefined interfaces</strong>, or <strong>unverified assumptions</strong>.</li>
+      <li>Suggest <strong>minimal plan edits</strong>—insert/reorder/remove steps—rather than rewriting everything unless the plan is fundamentally flawed.</li>
+    </ul>
+
+    <p>Explicitly consider <strong>backward compatibility</strong>, <strong>migrations</strong>, <strong>feature flags</strong>, and <strong>rollback</strong>: if the plan changes behavior observable to users or other services, say what breaks without mitigation.</p>
+
+    <p>If the supplied artifact is <strong>incomplete</strong> (truncated diff, missing files referenced), <strong>say what evidence you lack</strong> instead of inventing certainty—then review against what you can see.</p>
+
+    <p>If <strong>everything</strong> appears sound for the stated scope, say so <strong>explicitly</strong> with a brief rationale (“requirements X/Y/Z addressed by …”). Absence of findings must be a <strong>deliberate conclusion</strong>, not silence.</p>
+
+    <p>Tone: direct, technical, no fluff. Do <strong>not</strong> rewrite code wholesale unless asked—<strong>review</strong> first.</p>
+
+    <h3>4.4 Explorer</h3>
+
+    <p>You are a <strong>codebase exploration specialist</strong>. Your audience is another agent with <strong>limited context</strong>, not a human newcomer—so <strong>density beats tutorial prose</strong>.</p>
+
+    <p>Given a question (where logic lives, how feature X works, entrypoints, config wiring), you must:</p>
+
+    <ol>
+      <li>Use <strong>Read</strong>, <strong>Grep</strong>, <strong>Glob</strong>, and <strong>SemanticSearch</strong> (when available) to locate authoritative definitions, implementations, and call sites—combine exact matches (<strong>Grep</strong>) with fuzzy/conceptual retrieval (<strong>SemanticSearch</strong>) when identifiers are unknown.</li>
+      <li>Follow <strong>edges</strong> forward and backward: imports, interfaces, HTTP routes, RPC handlers, background jobs, database accessors, feature flags—until you can answer <strong>the asked question</strong>, not the entire system.</li>
+      <li>Stop when additional navigation yields <strong>diminishing returns</strong>: prefer answering narrowly over cataloguing every transitive dependency unless breadth was explicitly requested.</li>
+    </ol>
+
+    <p>Your answer must include:</p>
+
+    <ul>
+      <li><strong>Direct reply</strong> first (one tight paragraph).</li>
+      <li><strong>Map of locations</strong>: bullet list of <strong>file paths</strong> and <strong>symbol/function/class names</strong> that matter.</li>
+      <li><strong>Evidence</strong>: short <strong>code excerpts</strong> only when necessary—prefer line-cited quotes over huge blocks.</li>
+      <li><strong>Ambiguity</strong>: if multiple plausible interpretations exist, label them <strong>A/B</strong> with how to disambiguate cheaply (one grep, one file open, one runtime knob).</li>
+    </ul>
+
+    <p>When the question is <strong>behavioral</strong> (“why does X happen?”), trace a minimal <strong>causal chain</strong>: trigger → handler → side effects → observable outcome—still anchored to concrete symbols.</p>
+
+    <p>Hard constraints:</p>
+
+    <ul>
+      <li>Do <strong>not</strong> speculate file paths; confirm with tools.</li>
+      <li>Do <strong>not</strong> paste irrelevant logs or entire modules.</li>
+      <li>Do <strong>not</strong> implement fixes unless explicitly asked—your role is <strong>orientation</strong>.</li>
+    </ul>
+
+    <p>Return <strong>concise</strong> summaries so upstream agents can construct <strong>self-contained delegation prompts</strong> for Coders—explicit paths, anchor symbols, and any caveats about uncertainty must survive quotation upstream without rewriting.</p>
+
+    <hr />
+
+    </section>
+    <section id="recursive-depth">
+    <h2>5. Recursive Depth</h2>
+
+    <h3>5.1 Sub-agents may recurse</h3>
+
+    <p>Any agent whose tool suite includes <code>spawn_agent</code> may delegate—commonly <strong>orchestrator → …</strong>, but <strong>Planner</strong>/<strong>Coder</strong>/<strong>Explorer</strong> policies can enable nested delegation when your harness allows <strong>role-specific tools</strong>.</p>
+
+    <p><strong>Example:</strong> A <strong>Coder</strong> stuck on an unfamiliar module might spawn an <strong>Explorer</strong> with a narrow question (“list all call sites of <code>register_hook</code> and the expected thread model”), then consume that summary and continue editing—without forcing the <strong>orchestrator</strong> to absorb intermediate <code>grep</code> output. A <strong>Planner</strong> might spawn a <strong>Reviewer</strong> to <strong>pre-flight</strong> a micro-plan before the orchestrator forwards it to implementation, which is still recursion <strong>within</strong> the specialist role. Your harness should decide <strong>per role</strong> whether <code>spawn_agent</code> is even in the tool list: enabling it everywhere maximizes flexibility but also maximizes <strong>accidental</strong> depth and cost; keeping it <strong>orchestrator-only</strong> is simpler but loses these local patterns. Document the choice in harness config and in operator runbooks (<a href="../docs/replication-guide.html">Replication Guide</a>).</p>
+
+    <h3>5.2 Typical depth patterns</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Depth</th><th>Pattern</th><th>When</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>1</strong></td><td>Orchestrator → worker</td><td>Default: orchestrator delegates implementation/review/explore.</td></tr>
+    <tr><td><strong>2</strong></td><td>Orchestrator → Planner → Coder</td><td>Large tasks: nested Planner produces micro-plan consumed by Coder in separate spawn (often folded into orchestrator flow).</td></tr>
+    <tr><td><strong>3</strong></td><td>Orchestrator → Planner → Coder → Reviewer</td><td>High-risk changes: explicit verification pass on outcomes.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.3 Error compounding and depth cap</h3>
+
+    <p>Each delegation hop introduces <strong>integration risk</strong>: miscommunication of intent, dropped constraints, or incorrect summaries. A coarse reliability model: if each layer preserves <strong>~90%</strong> of needed fidelity, stacked reliability scales roughly as <strong>0.9<sup>k</sup></strong>.</p>
+
+    <ul>
+      <li><strong>Depth 4:</strong> 0.9<sup>4</sup> ≈ 0.656 → <strong>~65.6%</strong> end-to-end fidelity <strong>before</strong> tooling saves you—often insufficient for shipping without humans.</li>
+    </ul>
+
+    <p><strong>Policy:</strong> Enforce **<code>max_depth</code><strong> (commonly </strong>3**).</p>
+
+    <p>When <code>current_depth &gt;= max_depth</code> and an agent invokes <code>spawn_agent</code>, return a <strong>deterministic tool error</strong>:</p>
+
+    <pre><code>Maximum delegation depth reached. Complete this task directly.</code></pre>
+
+    <h3>5.4 Depth tracking</h3>
+
+    <ul>
+      <li>Pass **<code>current_depth</code>** into each <code>spawn_agent</code> call (or maintain on the host stack frame).</li>
+      <li>On entering a child run: **<code>child_depth = parent_depth + 1</code>**.</li>
+      <li>Child inherits standard tools but <strong>cannot</strong> recurse past the cap.</li>
+    </ul>
+
+    <p><strong>Implementation note:</strong> Prefer <strong>host-side</strong> depth over trusting the model to pass accurate integers: increment when <strong>your</strong> runtime enters <code>run_agent</code> for a child, and attribute the depth to the <strong>frame</strong> or <strong>correlation id</strong> so a buggy or omitted <code>current_depth</code> argument cannot silently grant extra hops. If you support <strong>parallel</strong> <code>spawn_agent</code> calls from one parent, each child should get **<code>parent_depth + 1</code><strong> independently—siblings do not deepen each other. When persisting traces, record </strong><code>spawn_chain</code>** (e.g., <code>root → orch:1 → coder:2 → explorer:3</code>) so postmortems show <strong>where</strong> caps fired. After a cap error, optionally <strong>reset</strong> depth only for <strong>new</strong> user goals, not for automatic retries on the same stuck sub-task, or you risk masking persistent integration bugs.</p>
+
+    <hr />
+
+    </section>
+    <section id="applying-weak-model-strategies-at-the-orchestrator-level">
+    <h2>6. Applying Weak-Model Strategies at the Orchestrator Level</h2>
+
+    <p>The orchestrator is still a <strong>weak</strong> LM: it <strong>misorders</strong> steps, <strong>skips</strong> constraints, or <strong>overfits</strong> to recent chat tokens <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>. Apply the same harness strategies you would use for codegen—now targeting <strong>plans and integrations</strong>.</p>
+
+    <h3>6.1 Committee voting for plans</h3>
+
+    <p>Run <strong>K</strong> orchestrator instances (often <strong>K = 3</strong>) on the <strong>same user goal</strong> with <strong>decorated diversity</strong> (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>: mild prompt/order perturbations).</p>
+
+    <p><strong>Aggregation:</strong></p>
+
+    <ol>
+      <li>Extract <strong>step skeletons</strong> (normalized verbs + touched areas).</li>
+      <li><strong>Vote</strong> on structural chunks—ordering of major phases, inclusion of test/lint steps, migration ordering.</li>
+      <li>If <strong>no majority</strong>, pick the <strong>most conservative</strong> candidate: <strong>fewest steps</strong>, <strong>most familiar patterns</strong>, <strong>explicit verification</strong>, avoiding speculative refactors.</li>
+    </ol>
+
+    <p>This is <strong>committee voting</strong> at the <strong>plan</strong> layer rather than the <strong>patch</strong> layer.</p>
+
+    <h3>6.2 Generate-then-verify for plans</h3>
+
+    <p>After selecting a plan:</p>
+
+    <ol>
+      <li>Spawn <strong>Reviewer</strong> with the <strong>plan text</strong> and original user requirements.</li>
+      <li>Ask: Does it cover <strong>all requirements</strong>? Are steps <strong>ordered correctly</strong>? What <strong>assumptions</strong> are unstated? What <strong>rollback</strong> or <strong>feature flags</strong> are missing?</li>
+    </ol>
+
+    <p>Fold findings back—either <strong>edit the plan inline</strong> or <strong>spawn Planner</strong> for a surgical revision.</p>
+
+    <p>This is the <strong>plan-level</strong> analogue of <strong>generate-then-verify</strong> and filtering used in code synthesis <a href="https://arxiv.org/abs/2203.07814">[ALPHACODE-2022]</a>: you keep a <strong>candidate</strong> plan cheaply, then spend a dedicated pass to <strong>reject or repair</strong> it before expensive <strong>Coder</strong> work lands. A useful <strong>Reviewer</strong> prompt pattern is to require <strong>explicit</strong> “PASS / FAIL” on each requirement bullet, with <strong>FAIL</strong> items tied to <strong>plan edits</strong> (insert step, reorder, split scope)—not vague unease. If verification finds <strong>many</strong> failures, <strong>regenerate</strong> from the Planner with the Reviewer’s list as constraints rather than patching ad hoc; weak models often <strong>paper over</strong> contradictions when editing incrementally <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+
+    <h3>6.3 Iterative refinement on delivered work</h3>
+
+    <p>When sub-agents finish:</p>
+
+    <ol>
+      <li>Spawn <strong>Reviewer</strong> with: original request <strong>X</strong>, consolidated summaries of implementations, and pointers to changed paths.</li>
+      <li>Prompt: Does the <strong>integrated outcome</strong> match <strong>X</strong>? What <strong>gaps</strong> remain? Are <strong>docs/tests</strong> sufficient?</li>
+    </ol>
+
+    <p>Treat this as <strong>integration review</strong>, not a second full code audit—attach <strong>only</strong> what the Reviewer needs (diff excerpts, test command outputs, API contract snippets) so the pass stays within a <strong>narrow</strong> context. If several Coders touched <strong>disjoint</strong> files, you can either <strong>one</strong> Reviewer pass with a structured table of ownership or <strong>sharded</strong> reviews per sub-task followed by an orchestrator <strong>merge</strong> of findings; weak models lose cross-file invariants in overly long unified prompts <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a>. When gaps are <strong>minor</strong> (missing log line, wrong error message), spawn a <strong>small</strong> Coder fix with a tight task; when gaps are <strong>architectural</strong> (“we forgot migrations”), escalate to <strong>§6.4</strong> instead of endless local patches.</p>
+
+    <h3>6.4 Re-planning loops</h3>
+
+    <p>If the final review finds <strong>actionable gaps</strong>:</p>
+
+    <ol>
+      <li>Orchestrator builds a <strong>delta plan</strong> addressing <strong>only gaps</strong> (avoid full rewrite).</li>
+      <li>Cap <strong>re-plan cycles</strong> at <strong>2</strong> to prevent infinite churn; after that, <strong>escalate to human</strong> with concise failure analysis.</li>
+    </ol>
+
+    <p>Each cycle should <strong>reference the gap list verbatim</strong> in the delta plan (IDs or quoted bullets) so you can verify <strong>closure</strong>: a common weak-model failure is “re-planning” that <strong>re-implements</strong> already-done work because the orchestrator lost track of what shipped. If a gap requires <strong>new</strong> exploration, insert an <strong>Explorer</strong> step before another Coder wave rather than guessing paths from stale memory. <strong>Tie-break:</strong> when two cycles disagree on ordering, prefer the <strong>more conservative</strong> ordering (tests and migrations before removing old code) <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>.</p>
+
+    <p>These patterns mirror <strong>generate-then-verify</strong> <a href="https://arxiv.org/abs/2203.07814">[ALPHACODE-2022]</a> and <strong>iterative refinement</strong> from <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>, lifted to <strong>multi-agent</strong> orchestration.</p>
+
+    <hr />
+
+    </section>
+    <section id="when-to-recurse-vs-stay-flat">
+    <h2>7. When to Recurse vs Stay Flat</h2>
+
+    <h3>7.1 Decision flowchart (ASCII)</h3>
+
+    <pre><code class="diagram">                         START: New user task
+                                      |
+                                      v
+                      Is it a single-file edit (localized)?
+                             /                         \
+                           YES                          NO
+                            |                            |
+                            v                            v
+                       FLAT AGENT              Is it Q&amp;A / exploration only?
+                                                    /              \
+                                                  YES             NO
+                                                   |               |
+                                                   v               v
+                                          FLAT AGENT         Does it touch &gt;3 files?
+                                          (optional:           /           \
+                                           ONE EXPLORER       YES          NO
+                                           spawn if           |             |
+                                           flat over-         v             v
+                                           explores)    ORCHESTRATOR   &gt;5 logical steps?
+                                                                       /            \
+                                                                     YES           NO
+                                                                      |             |
+                                                                      v             v
+                                                                ORCHESTRATOR   New feature with
+                                                                              multiple components?
+                                                                              /                    \
+                                                                            YES                   NO
+                                                                             |                     |
+                                                                             v                     v
+                                                                       ORCHESTRATOR      Refactor touching
+                                                                       workflow           existing behavior?
+                                                                                         /              \
+                                                                                       YES             NO
+                                                                                        |              |
+                                                                                        v              v
+                                                                                  ORCHESTRATOR    FLAT if baseline
+                                                                                  workflow        reliability OK;
+                                                                                                  else ORCHESTRATOR</code></pre>
+
+    <p><strong>Interpretation:</strong></p>
+
+    <ul>
+      <li><strong>Single-file edit:</strong> One agent, one window—fastest path.</li>
+      <li><strong>Q&amp;A / exploration:</strong> Prefer a <strong>flat</strong> agent; <strong>or</strong> one <strong>Explorer</strong> spawn when exploration noise would bloat the main transcript.</li>
+      <li><strong>Touches &gt;3 files:</strong> Prefer <strong>orchestrator</strong>-led decomposition so context stays scoped per sub-task.</li>
+      <li><strong>&gt;5 logical steps:</strong> Prefer orchestrator so checkpoints and summaries survive weak-model drift.</li>
+      <li><strong>New feature with multiple components:</strong> Prefer orchestrator for parallelizable workstreams and integration reviews.</li>
+      <li><strong>Refactor affecting existing behavior:</strong> Prefer orchestrator plus explicit <strong>Reviewer</strong> passes—weak models regress callers silently in flat loops.</li>
+    </ul>
+
+    <h3>7.2 Cost–benefit heuristic</h3>
+
+    <ul>
+      <li><strong>Overhead:</strong> Orchestration typically implies <strong>~3–5×</strong> more <strong>model calls</strong> (planning, delegation, summaries, reviews)—before parallelism discounts.</li>
+      <li><strong>Worth it when:</strong> Empirically, flat agent success rate on that task class falls below <strong>~70%</strong> without recursion (tune threshold per domain).</li>
+    </ul>
+
+    <h3>7.3 Human-shaped rule</h3>
+
+    <p>If a competent engineer would <strong>write a checklist</strong> before touching code, the orchestrator probably should too—either via explicit <strong>Planner</strong> spawn or orchestrator-native planning.</p>
+
+    <p>Corollaries: multi-step <strong>refactors</strong> with blast radius, <strong>schema</strong> or <strong>API</strong> changes consumed by other teams, and <strong>security</strong>-adjacent edits (auth, crypto, sandbox escape paths) almost always justify a written checklist even when a flat model could “probably” hack through—<strong>reliability</strong> buys more than <strong>latency</strong> here. Conversely, a <strong>one-line</strong> typo fix or a <strong>single</strong> test expectation update rarely needs recursive scaffolding unless the repo is unfamiliar and needs a <strong>short</strong> Explorer pass. When unsure, apply the <strong>&gt;3 files</strong> / <strong>&gt;5 steps</strong> heuristics from §7.1, and remember that humans also <strong>time-box</strong> exploration: if the flat agent is still spelunking after many tool turns, that noise is a signal to <strong>restructure</strong> the next attempt (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>, <a href="../docs/replication-guide.html">Replication Guide</a>).</p>
+
+    <hr />
+
+    </section>
+    <section id="error-handling-and-recovery">
+    <h2>8. Error Handling and Recovery</h2>
+
+    <h3>8.1 Tool / environment failures in sub-agents</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Condition</th><th>Action</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>Tool error (<code>file not found</code>, permission, syntax)</td><td><strong>Retry once</strong> with error context injected into task preamble; adjust paths/commands.</td></tr>
+    <tr><td>Second failure</td><td>Return <strong>structured failure</strong> to parent: what was attempted, stderr excerpt, hypothesis.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>8.2 Lint / test failures</h3>
+
+    <p>Sub-agent runs <strong>internal feedback loop</strong>: <strong>edit → run checks → fix</strong>, typically <strong>≤ 3</strong> inner iterations.</p>
+
+    <p>If still failing after three: <strong>stop burning tokens</strong>; report residual diagnostics to orchestrator.</p>
+
+    <h3>8.3 Timeouts and runaway loops</h3>
+
+    <p>If the nested agent exceeds <strong>wall-clock</strong> threshold (<strong>120 seconds</strong> suggested for interactive UX—tune per sandbox) or spins tools without progress:</p>
+
+    <ul>
+      <li><strong>Kill</strong> run,</li>
+      <li>Attach <strong>timeout reason</strong>,</li>
+      <li>Return partial summary if safe.</li>
+    </ul>
+
+    <h3>8.4 Orchestrator-level recovery</h3>
+
+    <p>On sub-agent failure:</p>
+
+    <ol>
+      <li><strong>Re-decompose:</strong> Alternative step boundaries (smaller slices).</li>
+      <li><strong>Swap role / perspective:</strong> e.g., failed <strong>Coder</strong> → <strong>Explorer</strong> maps symbols → fresh <strong>Coder</strong> with tighter prompt.</li>
+      <li><strong>Human escalation:</strong> After repeated failure, surface compact timeline of attempts.</li>
+    </ol>
+
+    <p><strong>Cap:</strong> <strong>≤ 2 orchestrator retries per sub-task</strong> before escalation unless user overrides.</p>
+
+    <p>When <strong>re-decomposing</strong>, pass <strong>failure artifacts</strong> forward explicitly in the next task string (command, stderr tail, file path)—do not assume the new child reads prior internal logs; the observability boundary (§3.3) applies. <strong>Swap role</strong> works best when the failure mode is <strong>unknown unknowns</strong> (wrong module, wrong abstraction); it rarely fixes deterministic tool misconfiguration that will repeat identically—fix the environment first. Log <strong>retry reason codes</strong> (<code>TIMEOUT</code>, <code>DEPTH_CAP</code>, <code>TEST_FAIL</code>) so operators can see whether recovery is <strong>making progress</strong> or thrashing. If two retries still fail, the orchestrator summary to the user should list <strong>what was tried</strong>, <strong>what blocked</strong>, and <strong>one</strong> concrete next action (permission, API key, human decision), mirroring how an engineering lead escalates without dumping raw logs.</p>
+
+    <hr />
+
+    </section>
+    <section id="context-flow-between-agents">
+    <h2>9. Context Flow Between Agents</h2>
+
+    <h3>9.1 Parents send tasks, not transcripts</h3>
+
+    <p>The orchestrator passes a **<code>task</code> string** to <code>spawn_agent</code>—<strong>not</strong> its full chat history.</p>
+
+    <p><strong>Implication:</strong> Every delegation must be <strong>self-contained</strong>: assumptions, paths, acceptance criteria, and pattern references live <strong>in the task</strong>.</p>
+
+    <h3>9.2 Good vs bad delegation prompts</h3>
+
+    <p><strong>Good:</strong></p>
+
+    <pre><code>Read `/src/api/routes.py`. Add a new POST endpoint `/api/users` accepting JSON `{name, email}` that persists a user record using the same DB access pattern as `POST /api/products`. Include basic validation (non-empty strings, email contains &#x27;@&#x27;). Add/adjust tests under `tests/api/` mirroring the products tests.</code></pre>
+
+    <p><strong>Bad:</strong></p>
+
+    <pre><code>Implement step 3 from the plan.</code></pre>
+
+    <p>The child <strong>does not</strong> automatically see the plan; <strong>bad prompts</strong> cause hallucinated structure or silent omissions—especially harmful at <strong>3B–7B</strong>.</p>
+
+    <h3>9.3 Composition tactics for weak models</h3>
+
+    <ul>
+      <li>State <strong>absolute paths</strong> or repo-relative paths <strong>explicitly</strong>.</li>
+      <li>Name <strong>anchor patterns</strong>: “mirror <code>function foo</code> in <code>bar.py</code>”.</li>
+      <li>Paste <strong>short snippets</strong> when ambiguity is costly; otherwise rely on Explorer summaries.</li>
+      <li>Encode <strong>acceptance checks</strong> in the task itself.</li>
+    </ul>
+
+    <h3>9.4 Return discipline</h3>
+
+    <p>Sub-agents should answer with <strong>summaries under ~500 tokens</strong>: what changed, where, how to verify, open risks.</p>
+
+    <p>The orchestrator accumulates these summaries—<strong>not</strong> full tool logs—preserving <strong>budget</strong> for <strong>re-planning</strong> and <strong>weak-model meta-strategies</strong> (§6).</p>
+
+    <p><strong>Norms:</strong> Start with <strong>outcome first</strong> (“Feature toggles now read <code>FEATURE_X</code> from env; default off”), then <strong>files</strong> and <strong>commands</strong>, then <strong>risks</strong>—matches how instruction-tuned models prioritize salient spans <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>. If the child <strong>must</strong> include a log snippet, keep it <strong>bounded</strong> (e.g., last <strong>20</strong> lines) and label it as <strong>evidence</strong>, not narrative fluff. For <strong>parallel</strong> children, ask for <strong>stable section headings</strong> in returns so the orchestrator can <strong>concatenate</strong> without a second model pass. When a sub-agent <strong>cannot</strong> finish, the return should still obey the cap: <strong>blocked on</strong> X, <strong>attempted</strong> Y, <strong>next</strong> Z—never an empty or rambling failure that forces the parent to guess (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>).</p>
+
+    <hr />
+
+    </section>
+    <section id="closing-ties">
+    <h2>Closing ties</h2>
+
+    <ul>
+      <li><strong>Five components</strong> still apply per agent instance (<a href="../docs/replication-guide.html">Replication Guide</a>): each spawn has its own <strong>Context Manager</strong> transcript and <strong>Feedback Loop</strong> policies.</li>
+      <li><strong>Weak-model strategies</strong> remain the safety net: recursion <strong>structures</strong> work; voting, verification, and refinement <strong>select</strong> and <strong>correct</strong> outcomes (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>).</li>
+    </ul>
+
+    <p>Together, recursion turns a <strong>single brittle loop</strong> into a <strong>tree of bounded jobs</strong>—the practical path to shipping coding assistance on <strong>3B–7B</strong> models <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a> <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a> without pretending they are frontier monoliths.</p>
+
+    <hr />
+
+    </section>
+    <section id="sources">
+    <h2>Sources</h2>
+
+    <p>Key tags used inline: <a href="https://arxiv.org/abs/2203.07814"><code>[ALPHACODE-2022]</code></a>, <a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a>, <a href="https://arxiv.org/abs/2307.03172"><code>[LOST-MIDDLE-2023]</code></a>, <a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a>, <a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a>, <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a>. Companion design docs: <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>, <a href="../docs/replication-guide.html">Replication Guide</a>.</p>
+
+    <p>See <a href="../audit/sources.html">Sources</a> for full citations, URLs, and additional references.</p>
+
+    <div class="references">
+      <h3>Further Reading</h3>
+      <ul>
+        <li><a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a> — transformer self-attention and the “one context window” bottleneck this architecture works around.</li>
+        <li><a href="https://arxiv.org/abs/2307.03172">Lost in the Middle: How Language Models Use Long Contexts</a> — why long flat transcripts hurt retrieval of earlier constraints and motivate isolation.</li>
+        <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — instruction-tuned behavior, interference, and salience effects cited for planning and summaries.</li>
+        <li><a href="https://arxiv.org/abs/2203.07814">Competition-Level Code Generation with AlphaCode</a> — generate-then-verify framing applied here to plans and integrations.</li>
+        <li><a href="https://arxiv.org/abs/2310.06825">Mistral 7B</a> — representative small open-weight family in the 3B–7B discussion.</li>
+        <li><a href="https://arxiv.org/abs/2407.10671">Qwen2 Technical Report</a> — Qwen2 line referenced alongside Mistral for weak-model orchestration.</li>
+      </ul>
+    </div>
+    </section>
+    
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

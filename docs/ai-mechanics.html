@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Mechanics — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="ai-mechanics.html" class="active">AI Mechanics</a>
+      <a href="context-window.html">Context Window</a>
+      <a href="weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#the-fundamental-loop">Fundamental loop</a>
+      <a href="#tokens-the-universal-representation">Tokens</a>
+      <a href="#attention-how-the-model-reads-and-connects">Attention</a>
+      <a href="#next-token-prediction-how-decisions-happen">Next-token prediction</a>
+      <a href="#chain-of-thought-how-thinking-works">Chain of thought</a>
+      <a href="#every-tool-exact-mechanical-specification">Tools</a>
+      <a href="#what-the-model-cannot-do">Limits</a>
+      <a href="#closing-stance">Closing</a>
+      <a href="#sources-inline-citations-in-this-page">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+
+    <h1>AI Mechanics — How a Coding Assistant Works (Black-Box View)</h1>
+    <p>This document explains <strong>mechanically</strong> how an AI coding assistant operates when the underlying neural model is treated as a <strong>black box</strong>: discrete tokens go in, discrete tokens come out. Nothing here relies on mysticism or anthropomorphic “agency.” The runtime wraps the model with <strong>tools</strong>, <strong>prompting</strong>, and <strong>context assembly</strong>; together they produce the behavior you see.</p>
+    <hr />
+    <section id="the-fundamental-loop">
+      <h2>1. The Fundamental Loop</h2>
+      <h3>1.1 Generate → Act → Observe as the single driver</h3>
+    <p>At the lowest level, everything reduces to one iterative algorithm:</p>
+    <ol>
+        <li><strong>Generate:</strong> The model emits the <strong>next</strong> piece of output (almost always one token at a time), conditioned on everything visible so far.</li>
+        <li><strong>Act:</strong> If that output completes a <strong>tool call</strong> (a structured region of text the harness recognizes), the harness <strong>executes</strong> the tool against the real world (filesystem, shell, network, IDE APIs).</li>
+        <li><strong>Observe:</strong> The harness <strong>appends</strong> the tool’s result back into the <strong>same linear transcript</strong> the model reads on subsequent steps—typically as additional tokens (often formatted as JSON, markdown, or structured logging).</li>
+    </ol>
+    <p>Steps 1–3 repeat until:</p>
+    <ul>
+        <li>the model emits an <strong>end-of-turn</strong> signal (protocol-specific: e.g., a stop sequence, a special marker, or simply completing the assistant message boundary), or</li>
+        <li>a <strong>budget</strong> trips (max tokens, max tool steps, timeout), or</li>
+        <li>the user <strong>interrupts</strong>.</li>
+    </ul>
+    <p>There is no hidden internal scratchpad outside what the product chooses to store and re-feed as context (conversation history, summaries, compressed memories—still ultimately <strong>serialized as tokens</strong> when shown to the model).</p>
+      <h3>1.2 ASCII diagram of the loop</h3>
+    <pre class="diagram"><code>┌─────────────────────────────────────────────────────────────────────┐
+│  CONTEXT SO FAR (serialized):                                        │
+│    system prompt + rules + tool specs                              │
+│    + optional retrieved docs                                       │
+│    + conversation + prior tool I/O                                 │
+└───────────────────────────────┬─────────────────────────────────────┘
+                                │
+                                ▼
+                     ┌──────────────────────┐
+                     │  MODEL (black box)    │
+                     │  P(next token | ctx)  │
+                     └──────────┬───────────┘
+                                │ autoregressive decode
+                                ▼
+                     ┌──────────────────────┐
+                     │  STREAMING TEXT       │
+                     │  (tokens accumulating)│
+                     └──────────┬───────────┘
+                                │
+               ┌────────────────┴────────────────┐
+               │                                 │
+               ▼                                 ▼
+    ┌────────────────────┐           ┌────────────────────┐
+    │ More tokens needed │           │ Tool call complete │
+    │ (incomplete JSON/  │           │ (harness recognizes │
+    │  XML / fenced blk) │           │  structured call)  │
+    └─────────┬──────────┘           └─────────┬──────────┘
+              │                               │
+              │                               ▼
+              │                    ┌────────────────────┐
+              │                    │ EXECUTE TOOL        │
+              │                    │ (Read, Shell, …)    │
+              │                    └─────────┬──────────┘
+              │                               │
+              │                               ▼
+              │                    ┌────────────────────┐
+              │                    │ OBSERVE: append      │
+              │                    │ tool_result to ctx   │
+              │                    └─────────┬──────────┘
+              │                               │
+              └───────────────────────────────┘
+                                │
+                                ▼
+                     (loop until stop / budget / user cancel)</code></pre>
+      <h3>1.3 Concrete trace: “what is repo about?”</h3>
+    <p>Assume a cold start: minimal prior conversation, small workspace, and a behavioral policy (see <a href="../process.html"><code>PROCESS.md</code></a>) that prefers <strong>fast structured exploration</strong> via a <strong>subagent</strong> rather than many sequential reads.</p>
+    <p>The following trace is <strong>representative</strong>. Exact strings, tool wrappers, and minor ordering can vary by product version; the <strong>mechanical roles</strong> do not.</p>
+      <h4>Phase A — User message enters the transcript</h4>
+    <ol>
+        <li>The UI sends a <strong>user</strong> message: <code>what is repo about?</code></li>
+        <li>The harness builds <strong>model-visible context</strong>:</li>
+      <ul>
+          <li><strong>System / developer instructions</strong> (rules, formatting constraints, tool-use grammar).</li>
+          <li><strong>Tool catalog</strong>: names, descriptions, JSON schemas or equivalent constraints.</li>
+          <li><strong>Workspace metadata</strong> (paths, OS, sometimes git snapshot hints).</li>
+          <li><strong>User</strong> message text.</li>
+      </ul>
+    </ol>
+    <p>Conceptually, this is already tokenized. Example <strong>sketch</strong> (not literal IDs):</p>
+    <pre><code>... &lt;|system|&gt; ... You have tools: Read, Write, ... Task ... &lt;|user|&gt; what is repo about?</code></pre>
+      <h4>Phase B — First assistant generation burst (deciding *what to do*)</h4>
+    <ol>
+        <li>The decoder produces tokens that spell visible “thinking” <strong>and/or</strong> immediately begins a tool call, depending on policy:</li>
+      <ul>
+          <li>Some deployments emit <strong>plain-language reasoning</strong> first (“I should explore…”). Each reasoning word is a token sequence that shifts subsequent probabilities.</li>
+          <li>The policy may prefer immediate tool use for factual questions.</li>
+      </ul>
+    </ol>
+    <p>Suppose the model settles on delegating breadth-first exploration.</p>
+    <ol>
+        <li>It begins emitting a <strong>tool invocation</strong> in the exact syntax required by the harness (commonly JSON inside a tagged region). Example shape:</li>
+    </ol>
+    <pre><code>{
+  &quot;tool&quot;: &quot;Task&quot;,
+  &quot;arguments&quot;: {
+    &quot;description&quot;: &quot;Summarize repository purpose&quot;,
+    &quot;prompt&quot;: &quot;Read key files (README, pyproject, src/) and return: purpose, entrypoints, tech stack.&quot;
+  }
+}</code></pre>
+    <p>Mechanically:</p>
+    <ul>
+        <li>Early tokens might be <code>{</code>, <code>"</code>, <code>tool</code>, … — each sampled conditioned on prior tokens.</li>
+        <li>The harness buffers until the invocation is <strong>syntactically complete</strong> and schema-valid.</li>
+    </ul>
+      <h4>Phase C — Dispatch and execution</h4>
+    <ol>
+        <li>The harness <strong>parses</strong> the call, validates arguments, and schedules execution.</li>
+    </ol>
+    <ol>
+        <li>The <strong>Task / subagent</strong> runs as a <strong>nested loop</strong> of the same generate/act/observe cycle with its own budget:</li>
+    </ol>
+    <ul>
+        <li>Subagent context typically includes a constrained tool subset (often read-only).</li>
+        <li>It may call <code>Glob</code> → <code>Read</code> → <code>Read</code> → <code>Read</code> … returning summaries.</li>
+    </ul>
+    <ol>
+        <li>Each subagent tool call returns <strong>observations</strong> that are appended <strong>only</strong> to the subagent’s internal transcript until it finishes.</li>
+    </ol>
+    <ol>
+        <li>When the subagent completes, the outer harness receives a <strong>single aggregated result string</strong> (sometimes plus structured metadata). That string becomes <strong>outer</strong> observation tokens.</li>
+    </ol>
+      <h4>Phase D — Observation injection (outer loop)</h4>
+    <ol>
+        <li>The harness appends something logically equivalent to:</li>
+    </ol>
+    <pre><code>&lt;assistant_tool_call&gt; Task(...) &lt;/assistant_tool_call&gt;
+&lt;tool_result role=&quot;Task&quot;&gt;
+  ...multi-line text: filenames read, excerpts, bullet summary...
+&lt;/tool_result&gt;</code></pre>
+    <p>Everything inside <code>&lt;tool_result&gt;</code> is derived from real filesystem reads—not model imagination—assuming tools succeeded.</p>
+    <ol>
+        <li>The outer model <strong>continues decoding</strong> with this expanded prefix.</li>
+    </ol>
+      <h4>Phase E — Second assistant generation burst (synthesis for user)</h4>
+    <ol>
+        <li>The model’s next tokens are no longer “what files exist?”—they are conditioned on the injected factual observations. Statistically, that sharply raises probability of statements consistent with those excerpts.</li>
+    </ol>
+    <ol>
+        <li>It emits user-visible answer structure—often:</li>
+    </ol>
+    <ul>
+        <li>Short summary paragraph</li>
+        <li>Bullet list of modules</li>
+        <li>Caveats (“No README was present; inferred from pyproject.toml…”)</li>
+    </ul>
+    <ol>
+        <li>The harness terminates the assistant message when the decoding protocol hits completion.</li>
+    </ol>
+      <h4>Microscopic token-level view (two illustrative moments)</h4>
+    <p><strong>Moment 1 — Choosing Task vs Read</strong></p>
+    <p>After the user question tokens, the hidden state assigns masses to many legal next tokens: whitespace, words like “I”, <code>{</code> starting JSON, <code>&lt;</code> starting XML, etc. Training and RLHF-style tuning <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> heavily bias toward <strong>valid tool syntax</strong> when the question requires external facts. If <code>T</code> for <code>"Task"</code> beats competing continuations, the trajectory tips toward delegation.</p>
+    <p><strong>Moment 2 — Avoiding hallucinated filenames post-tool</strong></p>
+    <p>Before tool results, the distribution over filenames is <strong>unsafe</strong>—the model might invent paths. After <code>Read</code>/<code>Glob</code> outputs listing real paths, attention can <strong>copy</strong> those spellings from earlier context positions into the answer—behavior related to copy-style and induction-like head patterns <a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a>—reducing fabrication rate (not eliminating it).</p>
+    <hr />
+    </section>
+    <section id="tokens-the-universal-representation">
+      <h2>2. Tokens — The Universal Representation</h2>
+      <h3>2.1 Everything is tokens</h3>
+    <p>The model does not natively receive:</p>
+    <ul>
+        <li>AST nodes</li>
+        <li>Semantic graphs</li>
+        <li>“Files” as objects</li>
+        <li>“Understanding” as a separate data structure</li>
+    </ul>
+    <p>It receives <strong>integer token IDs</strong> representing fragments of bytes/text (via a tokenizer—commonly BPE- or <a href="https://github.com/google/sentencepiece">SentencePiece</a>-derived subword units <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> <a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a>). Decoders map:</p>
+    <pre><code>text ↔ tokenizer ↔ [id, id, id, ...]</code></pre>
+    <p>Common byte-pair encoding (BPE) <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> and SentencePiece-style <a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a> tokenizers yield:</p>
+    <ul>
+        <li>Frequent words as single tokens</li>
+        <li>Rare words split into multiple tokens</li>
+        <li>Whitespace and punctuation often separate tokens</li>
+        <li>Numbers and URLs frequently split unpredictably</li>
+    </ul>
+    <p>Rule of thumb often cited in tooling docs: <strong>~4 characters per token</strong> for English-ish text <strong>on average</strong>, but <strong>per-token length varies wildly</strong>. Dense Python with short keywords can be <strong>more token-efficient</strong> than repetitive prose; arbitrary Base64 can be <strong>worse</strong>.</p>
+      <h3>2.2 Tokenization examples</h3>
+      <h4>Natural language</h4>
+    <p>Input:</p>
+    <pre><code>what is repo about?</code></pre>
+    <p>Possible tokenization sketch:</p>
+    <pre><code>what | is | repo | about | ?</code></pre>
+    <p>(<code>repo</code> might be one token if common in training corpus.)</p>
+      <h4>Python code</h4>
+    <p>Input:</p>
+    <pre><code>def hello(name: str) -&gt; None:
+    print(f&quot;Hello, {name}!&quot;)</code></pre>
+    <p>Likely splits include separated punctuation (<code>def</code>, <code>hello</code>, <code>(</code>, <code>name</code>, <code>:</code>, <code>str</code>, …). The f-string may fracture at <code>{</code>, <code>name</code>, <code>}</code> boundaries.</p>
+    <p>Implication: <strong>editing code via model output</strong> sometimes corrupts strings because delimiter tokens are fragile—tools like <code>StrReplace</code> exist partly to avoid retyping entire files token-by-token.</p>
+      <h4>JSON tool calls</h4>
+    <p>Input:</p>
+    <pre><code>{&quot;tool&quot;:&quot;Read&quot;,&quot;arguments&quot;:{&quot;path&quot;:&quot;/home/adam/improve-ai/PROCESS.md&quot;,&quot;limit&quot;:80}}</code></pre>
+    <p>Brace, colon, and quoted keys often tokenize cleanly, but long paths may occupy multiple tokens. A <strong>single-character corruption</strong> (e.g., wrong slash) can invalidate JSON—hence schema-aware parsers on the harness side.</p>
+      <h3>2.3 Context window = one linear sequence</h3>
+    <p>Everything the model can attend to at once is typically packaged as <strong>one</strong> concatenated sequence (possibly with special segment embeddings marking roles):</p>
+    <pre><code>[System instructions]
+[Tool specs]
+[Optional RAG / summaries]
+[Conversation turns]
+[Current assistant draft + partial tool calls]
+[Tool results]</code></pre>
+    <p>If content exceeds the <strong>context window limit</strong> (modern base models often use on the order of 8k--128k tokens depending on variant and extension <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>), older middle sections may be:</p>
+    <ul>
+        <li>truncated</li>
+        <li>summarized (lossy)</li>
+        <li>selectively dropped by heuristics</li>
+    </ul>
+    <p>Mechanically, dropped text <strong>no longer exists</strong> for attention—unless it reappears later via a new message.</p>
+      <h3>2.4 Why “reading a file” means “file tokens in context”</h3>
+    <p><code>Read</code> does <strong>not</strong> grant magical filesystem APIs inside the neural weights. It:</p>
+    <ol>
+        <li>Reads bytes from disk in the harness.</li>
+        <li>Converts them to text (encoding-aware).</li>
+        <li><strong>Serializes</strong> them into the transcript (sometimes truncated with markers like “lines omitted”).</li>
+        <li>On the next forward passes, those tokens participate in attention like any other tokens.</li>
+    </ol>
+    <p>So <strong>comprehension depth</strong> for that file is bounded by:</p>
+    <ul>
+        <li>whether it fit in context</li>
+        <li>whether the model <strong>allocated attention capacity</strong> to those positions</li>
+        <li>whether reasoning steps connected relevant positions</li>
+    </ul>
+    <hr />
+    </section>
+    <section id="attention-how-the-model-reads-and-connects">
+      <h2>3. Attention — How the Model “Reads” and “Connects”</h2>
+      <h3>3.1 Attention weights over all prior positions</h3>
+    <p>Transformers apply <strong>self-attention</strong> <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a>: each position builds a weighted mixture of representations from <strong>earlier</strong> positions (with causal masking for decoders).</p>
+    <p><strong>Mechanism (scaled dot-product attention).</strong> At a given layer, each token position &lt;span class="math"&gt;\(i\)&lt;/span&gt; has a hidden vector &lt;span class="math"&gt;\(h_i\)&lt;/span&gt;. Learned linear projections produce query, key, and value vectors:</p>
+    <pre><code>q_i = W_Q h_i,\quad k_j = W_K h_j,\quad v_j = W_V h_j</code></pre>
+    <p>Attention scores compare the query at &lt;span class="math"&gt;\(i\)&lt;/span&gt; with keys at all earlier positions &lt;span class="math"&gt;\(j \le i\)&lt;/span&gt; (decoder causal mask zeros out &lt;span class="math"&gt;\(j &amp;gt; i\)&lt;/span&gt; by setting scores to &lt;span class="math"&gt;\(-\infty\)&lt;/span&gt; before softmax):</p>
+    <pre><code>s_{ij} = \frac{q_i^\top k_j}{\sqrt{d_k}}</code></pre>
+    <pre><code>a_{ij} = \frac{\exp(s_{ij})}{\sum_{k \le i} \exp(s_{ik})}</code></pre>
+    <p>The updated representation at &lt;span class="math"&gt;\(i\)&lt;/span&gt; is the convex combination of value vectors:</p>
+    <pre><code>h&#x27;_i = \sum_{j \le i} a_{ij} v_j</code></pre>
+    <p><strong>Interpretational note:</strong> &lt;span class="math"&gt;\(a_{ij}\)&lt;/span&gt; behave like <strong>dynamic pointers</strong>—they can spike on delimiter tokens, matching identifiers, or distant headers—but they are not symbolic pointers; they arise from learned projections plus nonlinear stacks across layers.</p>
+    <p>Those weights are <strong>not</strong> stored as an interpretable bookmark system—they are dynamic functions of the entire prefix.</p>
+    <p>There is <strong>no separate subroutine</strong> that “opens a file.” When file content appears as tokens, subsequent tokens can attend back to them.</p>
+      <h3>3.2 Attention *is* reading (with caveats)</h3>
+    <p>Colloquially, people say models don’t “read.” Mechanically:</p>
+    <ul>
+        <li><strong>Reading text into working memory</strong> ≡ bringing token representations into the hidden state via layers.</li>
+        <li><strong>Looking back</strong> at earlier tokens ≡ attention distributing mass across prior indices.</li>
+    </ul>
+    <p>Caveats:</p>
+    <ul>
+        <li>Depth is finite; distant dependencies can be dropped or noisy.</li>
+        <li>Attention ≠ faithful quotation unless training/tooling incentivizes copying.</li>
+        <li>Adversarial or rare-token contexts break apparent literacy.</li>
+    </ul>
+      <h3>3.3 Multi-head attention as soft specialization</h3>
+    <p>Heads are parallel attention mechanisms operating on <strong>split subspaces</strong>: if the hidden size is &lt;span class="math"&gt;\(d_\text{model}\)&lt;/span&gt; and there are &lt;span class="math"&gt;\(H\)&lt;/span&gt; heads, each head typically uses dimension &lt;span class="math"&gt;\(d_k \approx d_\text{model}/H\)&lt;/span&gt; for its &lt;span class="math"&gt;\(W_Q, W_K, W_V\)&lt;/span&gt; slices. Outputs are concatenated and mixed by another linear &lt;span class="math"&gt;\(W_O\)&lt;/span&gt;:</p>
+    <pre><code>\text{MultiHead}(h_i) = \text{Concat}(\text{head}_1,\ldots,\text{head}_H) W_O</code></pre>
+    <p>As in the original transformer formulation <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a>, this multi-head projection increases capacity to combine distinct attentional focuses at each position.</p>
+    <p>Empirical interpretability studies show tendencies (not guarantees), including <strong>induction</strong>-like and copy-leaning heads <a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a>: some heads track <strong>delimiter matching</strong>, <strong>coreference</strong>, <strong>literal copying</strong>, <strong>positional biases</strong>, etc.</p>
+    <p>Useful mental model for coding assistants:</p>
+    <ul>
+        <li><strong>Syntax heads:</strong> attend to brackets, indentation cues, keywords—stabilize grammar of emitted code.</li>
+        <li><strong>Semantic heads:</strong> associate symbols across distance (<code>def foo</code> ↔ later <code>foo(</code>).</li>
+        <li><strong>Copy heads:</strong> lift spans from context into output (critical for quoting logs, filenames, <code>StrReplace</code> blocks).</li>
+        <li><strong>Conversation heads:</strong> maintain role boundaries and discard irrelevant earlier turns.</li>
+    </ul>
+    <p>These aren’t labeled modules—<strong>specialization emerges from training</strong>.</p>
+      <h3>3.4 Pattern recognition vs “understanding”</h3>
+    <p>The model maps statistical regularities in training data:</p>
+    <pre><code>(context pattern) → (distribution shift over next tokens)</code></pre>
+    <p>When people say “it understands Python,” they mean: given Python-like context, it assigns high probability to syntactically valid, conventionally idiomatic continuations <strong>most of the time</strong>. That is not the same as <strong>maintaining a verified internal model</strong> of your program: the same mechanism that completes idiomatic <code>try</code>/<code>except</code> blocks can confidently complete <strong>wrong</strong> APIs if the local pattern resembles training noise or if attention underweights the few tokens that would contradict the guess.</p>
+    <p>“Understanding” in the folk sense bundles <strong>comprehension, goals, and truth</strong>; mechanically there is only <strong>next-token statistics</strong> plus whatever grounding tools add to the transcript. The system can behave *as if* it reasoned when it is really performing <strong>high-bandwidth associative completion</strong>—including multi-step chains that statistically mimic reasoning—without any step being checked for logical soundness unless an external verifier runs. Practical implication: treat fluent explanations as <strong>hypotheses</strong> until observations (types, tests, file contents) confirm them; fluency correlates only weakly with correctness on hard tasks.</p>
+      <h3>3.5 Example: <code>StrReplace</code> as attention-heavy copying</h3>
+    <p>Task: replace an exact function body.</p>
+    <p>Mechanically, successful <code>StrReplace</code> requires the model to reproduce **<code>old_string</code> exactly<strong>, including whitespace—often by </strong>attending strongly** to an earlier <code>Read</code> dump of the file and <strong>copying</strong> a contiguous span.</p>
+    <p>Failure modes when copying fails:</p>
+    <ul>
+        <li>Drift in whitespace or comment punctuation → <strong>zero matches</strong> or wrong match.</li>
+        <li>Collapsed duplicate lines → ambiguous match sets.</li>
+        <li>Model omits invisible characters (CRLF vs LF) present on disk.</li>
+    </ul>
+    <hr />
+    </section>
+    <section id="next-token-prediction-how-decisions-happen">
+      <h2>4. Next-Token Prediction — How Decisions Happen</h2>
+      <h3>4.1 Categorical distribution over the vocabulary</h3>
+    <p>Each decode step outputs logits <strong>one vocabulary entry wide</strong>. Typical modern chat models might use vocabularies on the order of <strong>tens of thousands to low hundreds of thousands</strong> of tokens (e.g., reported scales around 128k subword units in some recent families <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>; exact number varies by model). Round numbers like “~100k” are <strong>order-of-magnitude correct</strong>, not universal.</p>
+    <p>After softmax:</p>
+    <pre><code>P(token_k | context) for k in 1..V</code></pre>
+    <p>Sampling chooses <strong>one</strong> token (unless speculative decoding internals hide equivalent math).</p>
+    <p><strong>Concrete sketch:</strong> After context <code>The capital of France is</code>, the distribution places most mass on tokens that continue common English completions (<code>" "</code> then <code>Paris</code>, or newline variants). A different context—e.g., a French lesson asking for the *department*—could reallocate mass entirely, even though the surface string up to <code>is</code> might look similar with a clever prompt. Every later token you see is one draw (or greedy step) from such a <strong>simplex</strong> over tens of thousands of options; “choosing the next word” in the UI is literally <strong>one index</strong> advancing the sequence, with no separate “edit pass” unless the process emits correction tokens or the harness restarts decoding.</p>
+      <h3>4.2 Tool calls as probability shaping</h3>
+    <p>At the moment the assistant begins a tool call, alternative valid starts exist:</p>
+    <ul>
+        <li>Answer immediately without tools (high risk on unseen repos).</li>
+        <li>Ask a clarifying question.</li>
+        <li>Emit <code>{</code> starting structured JSON.</li>
+    </ul>
+    <p>Supervised and preference-based alignment (e.g., RLHF-style pipelines <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>) shapes the policy so tasks needing fresh facts shift mass toward <strong>tool syntax</strong>—conditional on system prompts showing tools exist.</p>
+    <p>So <strong>mechanically</strong>:</p>
+    <pre><code>P(start JSON for Read) &gt; P(start answering blindly)</code></pre>
+    <p>when the harness and fine-tuning jointly incentivize grounding.</p>
+      <h3>4.3 Temperature and sampling</h3>
+    <p><strong>Temperature</strong> scales logits before softmax:</p>
+    <ul>
+        <li><code>T → 0+</code> (greedy / near-greedy): picks argmax repeatedly—deterministic, brittle but precise for formats.</li>
+        <li><code>T &gt; 1</code>: flatter distribution—more diverse, higher typo risk in code.</li>
+    </ul>
+    <p>Many coding stacks use <strong>low temperature</strong> during tool JSON generation and moderate temperature for prose—sometimes dynamically.</p>
+    <p><strong>Top-p / top-k</strong> truncation drops low-probability tails to reduce nonsense tokens.</p>
+    <p><strong>Nucleus / tail pruning mechanics:</strong> top-p samples only from the smallest set of tokens whose cumulative probability &lt;span class="math"&gt;\(\ge p\)&lt;/span&gt;, rescaling within that set. This avoids ultra-low tail tokens without collapsing entirely to argmax.</p>
+    <p><strong>Why beam search rarely drives chat agents:</strong> beam search explores multiple hypotheses to maximize joint probability; it increases latency and can produce repetitive “safe” completions. Interactive assistants usually prioritize responsive streaming + stochastic diversity controls instead—but <strong>tool JSON</strong> phases sometimes crank temperature down or constrain decoding toward valid structured completions.</p>
+      <h3>4.4 Planning as generation constraining future generation</h3>
+    <p>There is no persistent planner outside tokens. “Planning” means:</p>
+    <ol>
+        <li>Earlier emitted tokens (explicit chain-of-thought or implicit scaffold) <strong>condition</strong> later tokens.</li>
+        <li>Once a plan paragraph exists in context, attention can <strong>lock onto</strong> it, reducing deviation—similar to humans rereading their outline.</li>
+    </ol>
+    <p>Plans therefore act as <strong>self-fulfilling prefixes</strong>: listing steps in order raises the probability that later tokens will cite those steps, invoke matching tool names, and avoid branches that contradict the written agenda—even when a better branch existed. In agent loops, the same mechanism implements “I’ll grep first, then read”: the grep *intent* tokens increase <code>P(tool call for Grep)</code> on subsequent positions much the way a partial JSON key steers the decoder toward valid closing syntax. Multi-step coding “strategies” are not executed by a separate executive; they are <strong>sequential sampling commitments</strong> where early choices narrow the feasible completion manifold for everything that follows.</p>
+    <p>If the initial plan tokens are wrong, the entire continuation trends wrong unless contradicted by strong observations (e.g., compiler errors fed back).</p>
+      <h3>4.5 Autoregressive constraint and why chain-of-thought matters</h3>
+    <p>Autoregressive decoding forces:</p>
+    <pre><code>each token depends only on prior tokens (causal mask)</code></pre>
+    <p>You cannot revise an earlier token without:</p>
+    <ul>
+        <li>continuing forward anyway (error persists), or</li>
+        <li>emitting a correction downstream, or</li>
+        <li>starting a fresh assistant message (protocol dependent).</li>
+    </ul>
+    <p>Therefore <strong>early misleading tokens are sticky</strong>.</p>
+    <p><strong>Chain-of-thought</strong> inserts intermediate tokens that reshuffle masses <strong>before</strong> committing externally impactful tokens (tool calls, edits). Even hidden scratchpads (if policy hides reasoning) still obey the same autoregressive mechanics—they’re just not shown to the user.</p>
+    <hr />
+    </section>
+    <section id="chain-of-thought-how-thinking-works">
+      <h2>5. Chain of Thought — How “Thinking” Works</h2>
+      <h3>5.1 Reasoning tokens redistribute probability mass</h3>
+    <p>Suppose internal thought tokens enumerate:</p>
+    <pre><code>Candidate A: single Read of README  
+Candidate B: Task subagent multi-file  </code></pre>
+    <p>Even if the user never sees that text, once those tokens exist in the hidden prefix, later logits for <code>{ "tool": "Task" ...}</code> rise or fall.</p>
+    <p>Mechanically, it’s <strong>extra context</strong>—like talking yourself through a problem raises consistency of later steps <strong>on distribution</strong>.</p>
+      <h3>5.2 Why thinking helps (mechanically)</h3>
+    <p>Intermediate reasoning tokens are <strong>extra conditioning context</strong> for every subsequent forward pass—they literally extend the prefix on which the next softmax is computed.</p>
+    <ul>
+        <li><strong>Long-range hops → short-range steps:</strong> A single jump from problem statement to patch is a hard predictive leap; spelling out intermediates turns it into a chain of easier conditional distributions (each step closer to local correlation structure the model saw in training).</li>
+        <li><strong>Constraint surfacing before commitment:</strong> Writing “must match exact path from Glob” raises attention to path tokens already in context before <code>{</code> and <code>"path"</code> lock the model into a concrete JSON string; skipping that step often yields plausible but wrong spellings.</li>
+        <li><strong>Retrieval hooks in long contexts:</strong> In wide transcripts, bullets and labels act as <strong>high-salience positions</strong> attention can revisit; without them, relevant tool output may sit in low-attention regions, including visually “buried” mid-sequence spans that the model underweights relative to the start and end of the packed context.</li>
+        <li><strong>Error recovery affordance:</strong> Visible reasoning makes mismatches easier for humans to catch early; hidden chains lack that external audit trail even though the mechanics are identical.</li>
+        <li><strong>Tool ordering:</strong> Enumerating order-of-operations (“read before replace”) increases consistency with harness-valid tool-call trajectories versus jumping straight to edits.</li>
+        <li><strong>Calibration of verbosity:</strong> The model can allocate more “thinking budget” to ambiguous tasks where the marginal value of another constraint sentence exceeds another sampling token from the answer distribution—still heuristic, not guaranteed optimal.</li>
+    </ul>
+      <h3>5.3 Limitation: reasoning can confidently propagate errors</h3>
+    <p>There is <strong>no guaranteed soundness checker</strong>. A plausible-looking reasoning chain can:</p>
+    <ul>
+        <li>Mis-parse requirements</li>
+        <li>Lock onto wrong hypotheses</li>
+        <li>Increase confidence rhetorically without evidence</li>
+    </ul>
+    <p>Mechanically, every reasoning token is sampled like any other: a wrong “therefore” or mis-quoted number enters the prefix and <strong>raises</strong> the probability of later tokens that agree with that mistake (<strong>confirmation bias in logit space</strong>). Tool outputs help only when their tokens actually win attention mass against the entrenched narrative; if the model already committed to a detailed wrong story, it may summarize tool results selectively or stop calling tools early because the distribution says the task “feels done.”</p>
+    <p>Styles tuned for helpfulness and fluency <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> can make this worse in prose-heavy modes: confident hedging and coherent narrative arc are rewarded on distribution even when epistemic hygiene (citations, explicit uncertainty) is thin. <strong>Mitigations</strong> remain external: run tests, diff against <code>Read</code> snapshots, retry with “ignore prior plan and follow tool output only”—nothing in the stack proves intermediate thoughts.</p>
+      <h3>5.4 Concrete micro-example</h3>
+    <p>Task: fix off-by-one error.</p>
+    <p>Bad hidden chain:</p>
+    <pre><code>“Probably an indexing bug in the loop at line 40.”</code></pre>
+    <p>If line 40 is unrelated, subsequent tool calls target wrong region—each step conditioned on that mistake.</p>
+    <p>Good hidden chain:</p>
+    <pre><code>“Search for slice operations touching user-reported symbol.”</code></pre>
+    <p>Then <code>Grep</code> observations inject grounding tokens that contradict wrong guesses <strong>before</strong> edits finalize.</p>
+    <hr />
+    </section>
+    <section id="every-tool-exact-mechanical-specification">
+      <h2>6. Every Tool — Exact Mechanical Specification</h2>
+    <p><strong>Cross-cutting truths:</strong></p>
+    <ul>
+        <li>Tools execute in a <strong>sandbox</strong> with configurable permissions (filesystem, network).</li>
+        <li>Outputs become <strong>tokens</strong>; oversized outputs are <strong>truncated</strong> with explicit markers—truncation is a major failure source.</li>
+        <li>The model should prefer <strong>specialized tools</strong> over shell hacks (<code>cat</code>, <code>sed</code>) when policies forbid or discourage them—though not all deployments enforce this equally.</li>
+    </ul>
+    <p>Unless noted, paths are workspace-relative or absolute per harness rules.</p>
+    <hr />
+      <h3>6.1 Read</h3>
+    <p><strong>What it is:</strong> Reads a <strong>single file</strong> from disk as UTF-8 text (binary files may be rejected or escaped depending on implementation).</p>
+    <p><strong>Reliability note:</strong> Highly reliable when paths come from prior tool listings; fragile when the model guesses paths, omits pagination, or trusts truncated tail as “whole file.”</p>
+    <p><strong>Exact JSON input (representative schema):</strong></p>
+    <pre><code>{
+  &quot;path&quot;: &quot;rel/or/abs/path.ext&quot;,
+  &quot;limit&quot;: 400,
+  &quot;offset&quot;: 1
+}</code></pre>
+    <ul>
+        <li><code>path</code> (string, required): file to read.</li>
+        <li><code>limit</code> (integer, optional): max lines when line-based paging used.</li>
+        <li><code>offset</code> (integer, optional): 1-based line offset when paging.</li>
+    </ul>
+    <p><strong>Returns:</strong> File contents with optional line numbering metadata in the textual payload shown to the model.</p>
+    <p><strong>How the model generates correct inputs:</strong></p>
+    <ul>
+        <li>Copies paths discovered via <code>Glob</code> / <code>Grep</code> / prior listings (attention-mediated copying).</li>
+        <li>Uses conversation cues (<code>user attached file X</code>).</li>
+    </ul>
+    <p><strong>When chosen over alternatives:</strong></p>
+    <ul>
+        <li>Known filename, need exact content.</li>
+        <li>Moderate size; fits tool limits better than shell <code>cat</code> noise.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Path typos → file-not-found.</li>
+        <li>Huge files → truncation; model believes file ends early.</li>
+        <li>Encoding issues → replacement chars or error.</li>
+    </ul>
+    <hr />
+      <h3>6.2 Write</h3>
+    <p><strong>What it is:</strong> Creates or <strong>overwrites</strong> entire file with supplied contents.</p>
+    <p><strong>Reliability note:</strong> Deterministic on the harness side (bytes written match payload); fragile for *intent* because one call can silently obliterate unrelated sections the model did not re-read.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;path&quot;: &quot;rel/or/abs/path.ext&quot;,
+  &quot;contents&quot;: &quot;full file text…&quot;
+}</code></pre>
+    <p><strong>Returns:</strong> Success confirmation (and possibly metadata like bytes written).</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Often after a <code>Read</code> of an existing file when rewriting wholesale (still risky).</li>
+        <li>Or fresh file creation when scaffold is small.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>New small files (<code>__init__.py</code>, config stubs).</li>
+        <li>Situations where patching is harder than full rewrite (simple generated artifacts).</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Accidental <strong>full replacement</strong> destroying untouched sections—diff blowups, lost comments.</li>
+        <li>Path mistakes creating stray files.</li>
+        <li>Large contents hitting payload limits.</li>
+    </ul>
+    <hr />
+      <h3>6.3 StrReplace</h3>
+    <p><strong>What it is:</strong> Applies <strong>exact string substitution</strong> in a file—typically <strong>one</strong> occurrence unless <code>replace_all</code>.</p>
+    <p><strong>Reliability note:</strong> Precise surgical edits when <code>old_string</code> matches disk exactly; fragile to invisible whitespace, concurrent edits, and ambiguous duplicate matches.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;path&quot;: &quot;rel/or/abs/path.ext&quot;,
+  &quot;old_string&quot;: &quot;exact contiguous substring&quot;,
+  &quot;new_string&quot;: &quot;replacement&quot;,
+  &quot;replace_all&quot;: false
+}</code></pre>
+    <p><strong>Returns:</strong> Patch confirmation; sometimes diff snippet.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Copy <code>old_string</code> verbatim from latest <code>Read</code> output of same revision.</li>
+        <li>Ensure newline style matches file reality.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Targeted edits preserving bulk of file.</li>
+        <li>Refactors localized to known spans.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Zero matches: whitespace drift, CRLF differences, unseen concurrent edits.</li>
+        <li>Multiple matches when uniqueness assumed—wrong replacement site.</li>
+        <li><code>replace_all</code> unintentionally broad edits.</li>
+    </ul>
+    <hr />
+      <h3>6.4 Grep</h3>
+    <p><strong>What it is:</strong> Fast regex search (<code>ripgrep</code>-class engine in many deployments).</p>
+    <p><strong>Reliability note:</strong> Trustworthy for “does this string exist?” on disk; fragile when regexes are wrong, scopes are too narrow, or <code>head_limit</code> hides the one match that matters.</p>
+    <p><strong>Exact JSON input (illustrative):</strong></p>
+    <pre><code>{
+  &quot;pattern&quot;: &quot;TODO|FIXME&quot;,
+  &quot;path&quot;: &quot;src/&quot;,
+  &quot;glob&quot;: &quot;*.py&quot;,
+  &quot;type&quot;: &quot;py&quot;,
+  &quot;output_mode&quot;: &quot;content&quot;,
+  &quot;-C&quot;: 2,
+  &quot;multiline&quot;: false,
+  &quot;head_limit&quot;: 50
+}</code></pre>
+    <p><strong>Returns:</strong> Matching lines with file paths and line numbers (per mode).</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Literal symbols from stack traces or identifiers mentioned by user.</li>
+        <li>Regex when needing flexible patterns.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Known needle text / symbol.</li>
+        <li>Audit (“who imports X?”).</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Regex over/under escaping.</li>
+        <li>Huge matches truncated by <code>head_limit</code> → incomplete picture.</li>
+        <li>Wrong <code>path</code> scope missing occurrences elsewhere.</li>
+    </ul>
+    <hr />
+      <h3>6.5 Glob</h3>
+    <p><strong>What it is:</strong> Filename pattern matching traversal (<code>**/*.ts</code>, etc.).</p>
+    <p><strong>Reliability note:</strong> Reliable for filesystem truth of path lists; fragile when patterns are over-broad (truncated listings) or miss dot-directories unless explicitly included.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;glob_pattern&quot;: &quot;**/*.md&quot;,
+  &quot;target_directory&quot;: &quot;docs&quot;
+}</code></pre>
+    <p><strong>Returns:</strong> Sorted paths list (often capped).</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>User mentions rough area (“all tests”).</li>
+        <li>Inference from project conventions (<code>**/test_*.py</code>).</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Unknown exact filenames.</li>
+        <li>Bulk discovery before targeted reads.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Pattern too broad → truncation hides matches.</li>
+        <li>Too narrow → empty result misleading (“repo empty”).</li>
+    </ul>
+    <hr />
+      <h3>6.6 SemanticSearch</h3>
+    <p><strong>What it is:</strong> Embedding / lexical hybrid <strong>meaning search</strong> over codebase chunks (often pre-indexed).</p>
+    <p><strong>Reliability note:</strong> Good for discovery and navigation hints; fragile when indexes are stale, queries are vague, or snippets omit the authoritative definition among duplicates.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;query&quot;: &quot;Where is GPU detection implemented?&quot;,
+  &quot;target_directories&quot;: [&quot;src/&quot;]
+}</code></pre>
+    <p><strong>Returns:</strong> Ranked snippets with paths and relevance text.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Natural-language intent distilled into short standalone queries (not conversational filler).</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Unknown symbol names but known behavior.</li>
+        <li>Architectural exploration.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Index stale vs disk → missing new files until reindex.</li>
+        <li>Concept drift (“billing” matches unrelated comments).</li>
+        <li>Over-trust: snippets omit conflicting definitions.</li>
+    </ul>
+    <hr />
+      <h3>6.7 Shell</h3>
+    <p><strong>What it is:</strong> Executes shell commands (<code>bash</code> etc.) under sandbox policies.</p>
+    <p><strong>Reliability note:</strong> High fidelity to real environment (exit codes, stdout) when commands succeed; fragile under sandboxes (missing deps/permissions), interactive hangs, and flaky network.</p>
+    <p><strong>Exact JSON input (illustrative):</strong></p>
+    <pre><code>{
+  &quot;command&quot;: &quot;pytest -q&quot;,
+  &quot;description&quot;: &quot;Run unit tests quietly&quot;,
+  &quot;working_directory&quot;: &quot;/home/adam/improve-ai&quot;,
+  &quot;block_until_ms&quot;: 120000,
+  &quot;required_permissions&quot;: [&quot;network&quot;]
+}</code></pre>
+    <p><strong>Returns:</strong> Stdout/stderr streams, exit code, timing metadata.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Copies commands from README/CI configs.</li>
+        <li>Constructs pipelines after inspecting package managers.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Tests, builds, formatters, package installs.</li>
+        <li>Git operations (when allowed).</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Interactive prompts hang until timeout.</li>
+        <li>Missing permissions causes failures interpreted wrongly as code bugs.</li>
+        <li>Non-deterministic network flakes.</li>
+    </ul>
+    <p><strong>Policy tension:</strong> shells can bypass specialized tools—good for power, bad for safety determinism.</p>
+    <hr />
+      <h3>6.8 Task (Subagent)</h3>
+    <p><strong>What it is:</strong> Spawns a <strong>nested agent</strong> with separate budget and often narrowed tool allowlist to parallelize exploration.</p>
+    <p><strong>Reliability note:</strong> Strong for breadth-first recon with isolated budgets; fragile to instruction ambiguity, lossy roll-up summaries, and the parent not re-verifying claims.</p>
+    <p><strong>Exact JSON input (conceptual; names vary by deployment):</strong></p>
+    <pre><code>{
+  &quot;description&quot;: &quot;Repo reconnaissance&quot;,
+  &quot;prompt&quot;: &quot;Find project purpose by reading top-level metadata and src/. Return structured bullets.&quot;
+}</code></pre>
+    <p><strong>Returns:</strong> Consolidated textual report for parent consumption.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Parent delegates breadth when sequential reads too slow—see <a href="../process.html"><code>PROCESS.md</code></a> cold-start pattern.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Large unknown surface area.</li>
+        <li>Parallelizable multi-file reconnaissance.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Subagent misses nuance parent would catch—lossy compression in summary.</li>
+        <li>Misinterpreted instructions propagate upstream.</li>
+        <li>Budget exhaustion mid-exploration → partial answers treated as complete.</li>
+    </ul>
+    <hr />
+      <h3>6.9 WebSearch</h3>
+    <p><strong>What it is:</strong> Queries a web search API, returns summarized snippets + URLs.</p>
+    <p><strong>Reliability note:</strong> Useful for steering toward primary sources; fragile to SEO spam, homonyms, and stale summaries—always verify via <code>WebFetch</code> or the user’s link.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;search_term&quot;: &quot;Ollama HTTP API eval_duration field meaning&quot;,
+  &quot;explanation&quot;: &quot;Verify timing metadata fields for benchmarking plan&quot;
+}</code></pre>
+    <p><strong>Returns:</strong> Short answers with citations (format varies).</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Distilled keywords + version hints (“Fedora 43”, library version).</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Facts absent locally (API semantics, error codes).</li>
+        <li>Up-to-date docs beyond training cutoff.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Stale SEO pages / wrong library homonyms.</li>
+        <li>Snippet hallucination if model extrapolates beyond returned text.</li>
+    </ul>
+    <hr />
+      <h3>6.10 WebFetch</h3>
+    <p><strong>What it is:</strong> HTTP GET fetch + readability extraction (HTML → markdown-ish text).</p>
+    <p><strong>Reliability note:</strong> More faithful than search snippets when the URL resolves; fragile to paywalls, bot blocks, and aggressive truncation mid-document.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;url&quot;: &quot;https://example.com/docs/api&quot;
+}</code></pre>
+    <p><strong>Returns:</strong> Page text (truncated) + maybe title.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>URLs taken from WebSearch results or user-provided links.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Need single canonical doc page body.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Paywalls / bot blocking → empty body.</li>
+        <li>Massive pages truncated mid-spec.</li>
+        <li>Unsafe content executed only as text—but still can socially engineer downstream steps.</li>
+    </ul>
+    <hr />
+      <h3>6.11 AskQuestion</h3>
+    <p><strong>What it is:</strong> Interactive clarification UI—presents <strong>multiple-choice</strong> (or constrained) questions to the user and blocks until answers arrive as structured selections.</p>
+    <p><strong>Reliability note:</strong> Ground truth for user preferences when options are well-formed; fragile when questions omit valid choices, over-segment the workflow, or go stale after the user changes the repo.</p>
+    <p><strong>Exact JSON input (conceptual):</strong></p>
+    <pre><code>{
+  &quot;title&quot;: &quot;Benchmark focus&quot;,
+  &quot;questions&quot;: [
+    {
+      &quot;id&quot;: &quot;metric&quot;,
+      &quot;prompt&quot;: &quot;Which metric matters most?&quot;,
+      &quot;options&quot;: [
+        {&quot;id&quot;: &quot;speed&quot;, &quot;label&quot;: &quot;Throughput / latency&quot;},
+        {&quot;id&quot;: &quot;quality&quot;, &quot;label&quot;: &quot;Output quality scoring&quot;}
+      ],
+      &quot;allow_multiple&quot;: false
+    }
+  ]
+}</code></pre>
+    <p><strong>Returns:</strong> Mapping of question IDs → selected option IDs; renders as additional <strong>user</strong> context on resume.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Model enumerates mutually exclusive implementation forks needing human preference.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Ambiguity with high reversal cost.</li>
+        <li>Legal/product preference outside code inference.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Over-questioning breaks flow—users skip.</li>
+        <li>Wrong option sets omit viable paths (“none of the above” missing).</li>
+        <li>Questions stale after user edits files mid-flight.</li>
+    </ul>
+    <hr />
+      <h3>6.12 TodoWrite</h3>
+    <p><strong>What it is:</strong> IDE-side task tracker update—not filesystem mutation.</p>
+    <p><strong>Reliability note:</strong> Reliable as a transcript of claimed progress; fragile as a *substitute* for verification—merge/id mistakes can erase history or leave phantom <code>in_progress</code> items.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;merge&quot;: true,
+  &quot;todos&quot;: [
+    {&quot;id&quot;: &quot;1&quot;, &quot;content&quot;: &quot;Read target modules&quot;, &quot;status&quot;: &quot;completed&quot;},
+    {&quot;id&quot;: &quot;2&quot;, &quot;content&quot;: &quot;Implement feature X&quot;, &quot;status&quot;: &quot;in_progress&quot;}
+  ]
+}</code></pre>
+    <p><strong>Returns:</strong> Confirmation snapshot echoed back.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Planner breaks multi-step coding into ordered items; statuses evolve as tools complete.</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>&gt;2 meaningful steps with branching dependencies (visibility + coordination).</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>Wrong <code>merge</code> semantics wiping prior tasks if <code>false</code>.</li>
+        <li>Status drift (<code>in_progress</code> never cleared).</li>
+        <li>Cosmetic tracking unrelated to real verification → false sense of completeness.</li>
+    </ul>
+    <hr />
+      <h3>6.13 ReadLints</h3>
+    <p><strong>What it is:</strong> Pulls <strong>diagnostic messages</strong> (type/linter/compiler) from IDE language services.</p>
+    <p><strong>Reliability note:</strong> Fast signal for syntax/types when the language server is warm; fragile when LS is uninitialized, configs differ from CI, or diagnostics lag after edits.</p>
+    <p><strong>Exact JSON input:</strong></p>
+    <pre><code>{
+  &quot;paths&quot;: [&quot;src/foo.py&quot;, &quot;src/bar.py&quot;]
+}</code></pre>
+    <p><code>paths</code> optional—omit for workspace-wide diagnostics in some integrations.</p>
+    <p><strong>Returns:</strong> Structured issues with file, range, severity, message.</p>
+    <p><strong>How inputs are produced:</strong></p>
+    <ul>
+        <li>Immediately after edits to files with strong language servers (TS/Python).</li>
+    </ul>
+    <p><strong>When chosen:</strong></p>
+    <ul>
+        <li>Validate edits without full test suite.</li>
+        <li>Catch syntax errors early.</li>
+    </ul>
+    <p><strong>Failure modes:</strong></p>
+    <ul>
+        <li>LS not ready → empty diagnostics despite broken code.</li>
+        <li>Different diagnostics locally vs CI.</li>
+        <li>Focusing only on lints misses behavioral bugs.</li>
+    </ul>
+    <hr />
+    </section>
+    <section id="what-the-model-cannot-do">
+      <h2>7. What the Model Cannot Do</h2>
+      <h3>7.1 No persistent memory</h3>
+    <p>Weights are <strong>frozen</strong> at inference; conversation state persists only as externally stored tokens. Long chats hit summarization/truncation—earlier details may be <strong>physically absent</strong> from attention. Products may add vector stores or “memory” features, but those are <strong>retrieved and serialized into the same token channel</strong>; nothing is recalled unless it is re-injected into the forward pass. Session restarts, branch switches, or compaction can drop threads of reasoning the user still remembers—plan accordingly with explicit files, tickets, or repeated quotes of critical constraints.</p>
+      <h3>7.2 No true understanding (only pattern completion)</h3>
+    <p>Internal mechanisms approximate retrieval + compression + procedural patterns learned from data. There is <strong>no verified semantics layer</strong> ensuring correctness. The model can mirror <strong>useful abstractions</strong> (types, APIs, test expectations) because training distribution correlated text with outcomes, not because it *knows* your invariant holds. Conversely, it can violate “obvious” semantics if the local completion pattern is strong—especially under distribution shift (new frameworks, internal-only DSLs, adversarially weird tokens).</p>
+      <h3>7.3 No reliable confidence estimation</h3>
+    <p>Softmax probabilities are <strong>not</strong> calibrated guarantees of truth—especially across domains. High fluency correlates weakly with factual accuracy. Ask-for-a-number style uncertainty from the model is itself another completion; it can be overconfident on nonsense or underconfident on trivia. Treat numeric “probabilities” as internal scores, not Bayesian credences, unless a product explicitly calibrates and documents them (rare in general chat).</p>
+      <h3>7.4 No guaranteed self-awareness of errors</h3>
+    <p>The model can assert certainty incorrectly; detecting mistakes generally requires <strong>external</strong> signals (tests, types, user pushback, tool errors). It cannot run an exhaustive symbolic proof of its patch against your spec inside the weights. Self-correction loops (“let me reconsider”) help only when new tokens actually <strong>condition</strong> on contradicting evidence—otherwise they are <strong>more fluent completion</strong> that may double down. Version control, CI, and deterministic tools remain the audit trail.</p>
+      <h3>7.5 No learning during conversation</h3>
+    <p>Online weight updates are uncommon in production assistants; feedback might <strong>log</strong> for future training, but current session doesn’t retroactively alter parameters. The model will not “remember” this bug fix tomorrow unless distilled into weights offline or re-taught via context next time. Persistent improvement is therefore a <strong>pipeline</strong> concern (fine-tuning, RAG indexes, prompt/templates), not something that accrues automatically from a single long chat.</p>
+    <hr />
+    </section>
+    <section id="closing-stance">
+      <h2>Closing stance</h2>
+    <p>Treat the assistant as a <strong>stochastic token interface</strong> lashed to deterministic tools: powerful when observations continuously ground decoding; dangerous when tool use is skipped or truncated context hides contradictions. Survivability comes from <strong>forcing observation loops</strong> (read → edit → test → read logs) rather than trusting monologues.</p>
+    </section>
+    <section id="sources-inline-citations-in-this-page">
+      <h2>Sources (inline citations in this page)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Source ID</th><th>Use in this document</th></tr></thead>
+        <tbody><tr><td><a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a></td><td>Scaled dot-product and multi-head self-attention as defined for transformers.</td></tr><tr><td><a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a></td><td>Attention head specialization, copy-style behavior, induction-like patterns.</td></tr><tr><td><a href="https://arxiv.org/abs/1508.07947"><code>[BPE-2016]</code></a></td><td>Byte-pair and subword tokenization.</td></tr><tr><td><a href="https://arxiv.org/abs/1808.06226"><code>[SENTENCEPIECE-2018]</code></a></td><td>SentencePiece-style, language-independent subword tokenizers.</td></tr><tr><td><a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a></td><td>RLHF / instruction-following style tuning shaping tool use and fluent reasoning.</td></tr><tr><td><a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td><td>Order-of-magnitude context window sizes and large vocabulary scales.</td></tr></tbody>
+      </table>
+    </div>
+    <div class="references">
+      <h3>Further Reading</h3>
+      <ul>
+        <li><a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a> — defines the self-attention mechanism this page describes mechanically.</li>
+        <li><a href="https://arxiv.org/abs/2209.11895">In-context Learning and Induction Heads</a> — background on attention heads and copying from context.</li>
+        <li><a href="https://arxiv.org/abs/1508.07947">Neural Machine Translation of Rare Words with Subword Units</a> — BPE-style tokenization assumed throughout.</li>
+        <li><a href="https://arxiv.org/abs/1808.06226">SentencePiece: A simple and language independent subword tokenizer</a> — common tokenizer family alongside BPE.</li>
+        <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — how alignment shapes tool use and fluency.</li>
+        <li><a href="https://arxiv.org/abs/2407.21783">The Llama 3 Herd of Models</a> — representative large-vocab / long-context scale cited for windows.</li>
+      </ul>
+    </div>
+    <p>See <a href="../audit/sources.html">audit/SOURCES.md</a> for full citations, URLs, and additional references.</p>
+    </section>
+  </main>
+  <footer>
+    AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a>
+  </footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

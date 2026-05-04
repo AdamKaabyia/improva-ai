@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>How Language Models Are Trained — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},{left:'\\(',right:'\\)',display:false},{left:'\\[',right:'\\]',display:true}]});"></script>
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="transformer-architecture.html">Transformer</a>
+      <a href="training.html" class="active">Training</a>
+      <a href="the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#1-the-training-stack-overview">The Training Stack Overview</a>
+      <a href="#2-tokenizer-training-bpe">Tokenizer Training (BPE)</a>
+      <a href="#3-pre-training-teaching-the-model-language">Pre-training — Teaching the Model Language</a>
+      <a href="#4-supervised-fine-tuning-sft">Supervised Fine-tuning (SFT)</a>
+      <a href="#5-rlhf-and-alignment">RLHF and Alignment</a>
+      <a href="#6-fine-tuning-open-models-for-tool-use">Fine-tuning Open Models for Tool Use</a>
+      <a href="#7-what-you-can-skip">What You Can Skip</a>
+      <a href="#mental-model-closing">Mental Model Closing</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+<h1>How Language Models Are Trained</h1>
+
+<p>This document walks from raw text to a deployed assistant that can call tools. It is written for someone who may need to <strong>train or adapt models with limited hardware</strong>, including scenarios where large-scale pre-training is impossible but <strong>open-weight checkpoints</strong> are still available as ordinary files.</p>
+<hr />
+<section id="1-the-training-stack-overview">
+  <h2>1. The Training Stack Overview</h2>
+
+    <p>Modern chat assistants are not produced by a single training step. They are a <strong>pipeline</strong>: each stage specializes the same neural network for a narrower job. Earlier stages create general competence; later stages shape behavior, preferences, and interfaces (like JSON tool calls) <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+  <h3>End-to-end ASCII diagram</h3>
+
+    <pre class="diagram"><code>┌─────────────┐     ┌──────────────────┐     ┌───────────────┐     ┌─────┐     ┌─────────────────┐     ┌────────────────────────┐     ┌─────────────────┐
+│  Raw Data   │ ──► │ Tokenizer Train  │ ──► │ Pre-training  │ ──► │ SFT │ ──► │ RLHF / Alignment │ ──► │ Tool-use Fine-tuning   │ ──► │ Deployed Model  │
+│ (web, code, │     │ (BPE merges on   │     │ next-token    │     │ chat │     │ prefs, safety,   │     │ schemas, calling style │     │ (weights +      │
+│ books, …)   │     │ huge corpora)    │     │ prediction    │     │ pairs│     │ style tuning)    │     │ multi-step patterns)   │     │ runtime stack)  │
+└─────────────┘     └──────────────────┘     └───────────────┘     └─────┘     └─────────────────┘     └────────────────────────┘     └─────────────────┘
+       │                      │                       │              │                  │                            │
+       └──────────────────────┴───────────────────────┴──────────────┴──────────────────┴────────────────────────────┘
+                                          Each stage builds on the last</code></pre>
+
+  <h3>How to read this pipeline</h3>
+
+  <ul>
+    <li><strong>Each stage builds on the last.</strong> You cannot do RLHF on random initialization; you need a base model that already speaks language. Tool-use fine-tuning almost always assumes you already have something that follows instructions reasonably well (often post-SFT / post-alignment).</li>
+    <li><strong>You can enter at any checkpoint.</strong> In practice almost nobody trains tokenizers or base models from scratch outside large labs. You typically <strong>download</strong> a tokenizer plus weights after pre-training (and often after SFT/alignment), then add your own adapter or fine-tune.</li>
+    <li><strong>Skipping stages is normal.</strong> See <a href="#7-what-you-can-skip">Section 7 — What You Can Skip</a>.</li>
+  </ul>
+
+    <p>Read the diagram left-to-right as <strong>increasing specialization</strong> and <strong>decreasing data volume</strong>: early boxes ingest enormous unlabeled text; later boxes ingest comparatively tiny curated sets (demos, rankings, tool transcripts) that reweight already-learned representations rather than re-deriving language from scratch. Matching <strong>inference-time templates</strong> (chat markers, tool fences) to what the checkpoint saw in SFT or alignment avoids fighting the model’s prior formatting. When you change only adapters (LoRA) or prompts, you are piggybacking on someone else’s completion of the heavy left side of the pipeline; your job is to align the right side with product behavior and evals.</p>
+    <hr />
+</section>
+
+<section id="2-tokenizer-training-bpe">
+  <h2>2. Tokenizer Training (BPE)</h2>
+
+    <p>Before a transformer sees text, text becomes <strong>tokens</strong>: entries in a fixed vocabulary mapped to embedding vectors. <strong>Byte-Pair Encoding (BPE)</strong> is the dominant family of subword tokenizers used in GPT-style models (and many open models) <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a>. Production stacks often train BPE (or Unigram) vocabularies via libraries such as <a href="https://github.com/google/sentencepiece">SentencePiece</a>, which standardizes pre-tokenization and detokenization across languages <a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a>.</p>
+  <h3>What BPE does (conceptually)</h3>
+
+  <ol>
+    <li><strong>Start from bytes</strong> (or Unicode code points treated as small units). Everything can be represented; there is no “unknown character” hole if you ground in bytes.</li>
+    <li><strong>Count adjacent pairs</strong> in a large corpus (after normalizing pre-tokenization splits, e.g. splits on whitespace/punctuation depending on implementation).</li>
+    <li><strong>Iteratively merge</strong> the <strong>most frequent pair</strong> into a new token symbol.</li>
+    <li>Stop when you reach a target <strong>vocabulary size</strong> (often tens of thousands).</li>
+  </ol>
+
+    <p>Concretely, each merge <strong>replaces every adjacent occurrence</strong> of symbols <code>xy</code> with a fresh symbol <code>z</code>, updates the corpus representation, and records the rule <code>(x,y)→z</code>. The next iteration recounts pairs in the <strong>current</strong> segmented corpus; frequent morphemes and multi-byte fragments surface early because their pairs dominate counts <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a>. At inference time you <strong>greedily</strong> apply the same merge table (fixed order) to split unseen text into subwords, so training and deployment share one compact rule list.</p>
+    <p>The merges form a <strong>deterministic stack</strong>: encoding applies merges in the learned order until no merge applies. Decoding maps token IDs back to bytes/text.</p>
+  <h3>Tiny worked example (illustrative)</h3>
+
+    <p>Corpus (single repeating line for pedagogy):</p>
+    <pre><code>low low low low low</code></pre>
+
+    <p>Initial symbols might be bytes or characters; pretend we start from characters separated by space boundaries:</p>
+  <ul>
+    <li>Vocabulary pieces: <code>l</code>, <code>o</code>, <code>w</code>, <code>_</code> (space marker), etc.</li>
+  </ul>
+
+    <p>Counts of adjacent pairs inside words:</p>
+  <ul>
+    <li><code>(l,o)</code> appears many times → merge to <code>lo</code></li>
+    <li>Then <code>(lo,w)</code> appears many times → merge to <code>low</code></li>
+  </ul>
+
+    <p>After merges, the frequent word <code>low</code> becomes <strong>one token</strong>. Rare words stay <strong>multiple tokens</strong>; very rare spellings cost more tokens.</p>
+    <p>Real BPE on billions of lines discovers merges like frequent prefixes/suffixes (<code>ing</code>, <code>tion</code>) and multi-byte UTF-8 fragments that recur in your training distribution <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a>.</p>
+  <h3>Vocabulary size tradeoff: ~32k vs ~100k</h3>
+
+    <p>Vocabulary design sits in the intersection of <strong>compression</strong> (fewer tokens per byte of text) and <strong>statistics</strong> (reliable embeddings per type) for subword methods <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> <a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a>.</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Vocabulary size</th>
+          <th>Typical effect</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Smaller (~32k)</strong></td>
+          <td>Longer sequences for the same text (more tokens per sentence). More capacity spent on <strong>composition</strong> from pieces; can hurt languages/scripts underrepresented in merge statistics unless byte fallback is strong. Often cheaper per forward pass at fixed <em>character</em> throughput only if implementation-dependent — usually the dominant issue is <strong>sequence length</strong>, not raw vocab cardinality.</td>
+        </tr>
+        <tr>
+          <td><strong>Larger (~100k)</strong></td>
+          <td>Fewer tokens per word on average for in-distribution text; shorter contexts for the same document. Needs more embedding parameters (<code>vocab_dim × d_model</code>). Rare tokens get thinner statistical evidence during tokenizer training.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+    <p>There is no universal optimum: <strong>tokenizer training corpus must match deployment domains</strong>. A code-heavy tokenizer saves tokens on common keywords; a mismatched tokenizer bleeds budget into useless merges.</p>
+    <p>For example, the same Python identifier might be <strong>one token</strong> under a code-rich 100k vocab but <strong>three tokens</strong> under a general-web 32k vocab—shifting how much of a context window a stack trace consumes. Emoji-heavy chat or mixed CJK/Latin documents are similarly sensitive: smaller vocabs often <strong>chop rare characters into byte-level shards</strong>, lengthening sequences, while larger vocabs can absorb whole frequent phrases at the cost of a bigger embedding matrix and sparser per-token statistics <a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a>. Treat reported “context length” as <strong>token</strong> length, not character length, when comparing deployments.</p>
+  <h3>Why tokenizer quality matters for assistants and tools</h3>
+
+  <ul>
+    <li><strong>Context window is measured in tokens.</strong> A bad tokenizer turns your 8k window into “fewer effective characters,” shrinking how much code + trace + tool JSON fits.</li>
+    <li><strong>JSON and URLs fragment.</strong> Tool-heavy workflows spam <code>{</code>, <code>&quot;</code>, identifiers — tokenizer granularity changes whether schemas fit comfortably.</li>
+    <li><strong>Fine-tuning teaches patterns over tokens.</strong> If <code>function_call</code> splits oddly, the model needs more examples to learn robust formatting.</li>
+  </ul>
+
+    <p><strong>Practical guidance:</strong> If you did not train the base model yourself, <strong>keep its bundled tokenizer</strong>. Mixing a random tokenizer with exported weights is invalid. If you must change tokenization, treat it as training a <strong>new base model</strong> problem.</p>
+    <hr />
+</section>
+
+<section id="3-pre-training-teaching-the-model-language">
+  <h2>3. Pre-training — Teaching the Model Language</h2>
+
+  <h3>Objective</h3>
+
+    <p><strong>Pre-training almost always reduces to:</strong> predict the <strong>next token</strong> (or a masked token variant in some architectures) given previous tokens.</p>
+    <p>That single scalar objective, at scale, indirectly builds:</p>
+  <ul>
+    <li>Grammar and morphology</li>
+    <li>Facts (fragile, drifting, not a database)</li>
+    <li>Code syntax and idioms</li>
+    <li>Heuristic reasoning patterns (“if/then” narratives)</li>
+  </ul>
+
+    <p>Nothing magical is hard-coded; <strong>capabilities are statistical structure</strong> induced by data + scale.</p>
+  <h3>Data</h3>
+
+    <p>Industrial pre-training mixes:</p>
+  <ul>
+    <li>Web crawl (filtered heavily)</li>
+    <li>Books and papers (where licensing permits)</li>
+    <li>Code repositories (public licenses)</li>
+    <li>Conversation-like text (smaller fraction in pure base models)</li>
+  </ul>
+
+    <p>Scale is discussed in <strong>tokens</strong>, not documents: <strong>trillions of tokens</strong> for frontier bases is normal. Publicly reported anchors include on the order of <strong>2T</strong> tokens for strong open 7B–70B families and <strong>15T+</strong> for recent flagship-scale training runs <a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>.</p>
+  <h3>Scale (representative ballpark ranges)</h3>
+
+    <p>Exact numbers vary by family and era; useful mental anchors:</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Model class</th>
+          <th>Parameter count (order)</th>
+          <th>Tokens seen (order)</th>
+          <th>Hardware footprint</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Medium open base</td>
+          <td>~7B</td>
+          <td>~1–4T tokens reported in many cards</td>
+          <td>Weeks on large clusters</td>
+        </tr>
+        <tr>
+          <td>Large open base</td>
+          <td>~70B</td>
+          <td>~2–15T tokens (varies widely)</td>
+          <td>Thousands of GPUs × weeks–months</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+    <p>These are <strong>orders of magnitude</strong>, not quotes for your next budget memo. The <strong>parameter-to-token</strong> ratios in published cards illustrate why “just add more parameters” without data rarely matches frontier loss curves <a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>.</p>
+  <h3>Compute sanity estimates (illustrative GPU-hours)</h3>
+
+    <p>Training cost scales roughly with <strong>total tokens × model capacity × implementation constants</strong>. Published literature and community lore often cite aggregates like:</p>
+  <ul>
+    <li><strong>~7B parameters:</strong> on the order of <strong>~10³ GPU-hours</strong> on <strong>A100-class</strong> hardware for a competitive base (highly dependent on token count, MFU, parallelism — could be several× different).</li>
+    <li><strong>~70B parameters:</strong> on the order of <strong>~10⁵ GPU-hours</strong> on similar-class GPUs for serious pre-training.</li>
+  </ul>
+
+    <p>In practice, large runs almost always use <strong>AdamW-class</strong> optimizers (adaptive steps with decoupled weight decay) rather than plain SGD <a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a>.</p>
+    <p><strong>Dollar cost:</strong> multiply GPU-hours by <strong>cloud spot vs reserved pricing</strong> (historically single-digit to low tens of USD per A100-hour depending on era/provider). The product spikes fast; this is why pre-training is lab territory.</p>
+  <h3>Post-apocalypse realism</h3>
+
+    <p>If civilization loses hyperscaler-scale clusters <strong>you generally cannot pre-train from scratch</strong> at today’s frontier.</p>
+    <p>What remains feasible:</p>
+  <ul>
+    <li><strong>Download open weights</strong> (legal/licensing permitting) as static artifacts.</li>
+    <li><strong>Fine-tune</strong> or <strong>LoRA-tune</strong> on a single machine <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a> <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>.</li>
+    <li><strong>Distill</strong> behaviors from stronger to weaker models if you still have API access (outside scope here, but strategically relevant).</li>
+  </ul>
+
+    <p>Treat <strong>pre-trained weights</strong> as <strong>compressed archives of internet-scale statistics</strong> you can copy like any other large file.</p>
+    <hr />
+</section>
+
+<section id="4-supervised-fine-tuning-sft">
+  <h2>4. Supervised Fine-tuning (SFT)</h2>
+
+  <h3>Problem SFT solves</h3>
+
+    <p>A base LM <strong>continues text</strong>. It is not inherently:</p>
+  <ul>
+    <li>A helpful assistant</li>
+    <li>Aligned with user intent</li>
+    <li>Styled into chat roles (<code>system</code> / <code>user</code> / <code>assistant</code>)</li>
+    <li>Reliable at following bracketed formats</li>
+  </ul>
+
+    <p><strong>SFT</strong> narrows behavior using <strong>supervised demonstrations</strong>, i.e. behavior cloning on curated dialogues before preference-based stages in common open commercial recipes <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+  <h3>Data format</h3>
+
+    <p>Training packs conversations into the same token interface the model already uses; typically <strong>masked loss only on assistant tokens</strong> so the model learns to produce answers conditioned on prompts <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+    <p>Conceptually:</p>
+    <pre><code>[System + User …]  →  supervise Assistant continuation tokens only</code></pre>
+
+    <p>Concrete pairs look like:</p>
+    <pre><code>{
+  &quot;messages&quot;: [
+    {&quot;role&quot;: &quot;system&quot;, &quot;content&quot;: &quot;You are a helpful assistant.&quot;},
+    {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Explain why the sky is blue in two sentences.&quot;},
+    {&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: &quot;Short-wavelength light scatters more via Rayleigh scattering. Diffuse blue light reaches your eyes from many directions, so the sky appears blue.&quot;}
+  ]
+}</code></pre>
+
+  <h3>Scale contrast vs pre-training</h3>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Aspect</th>
+          <th>Pre-training</th>
+          <th>SFT</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Examples</td>
+          <td>Trillions of tokens</td>
+          <td>Often <strong>10k–100k</strong> high-quality dialogs (can be more for specialty domains)</td>
+        </tr>
+        <tr>
+          <td>Compute</td>
+          <td>Cluster × weeks</td>
+          <td>Often <strong>1–8× GPUs × hours–days</strong> depending on model size and ambition; AdamW-class optimizers are typical <a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a></td>
+        </tr>
+        <tr>
+          <td>Goal</td>
+          <td>Broad competence</td>
+          <td>Behavior cloning into assistant policy</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Tool-oriented SFT (pattern)</h3>
+
+    <p>Teach the assistant channel to emit <strong>canonical tool traces</strong>:</p>
+  <ul>
+    <li><code>(context + tool specs)</code> → <code>(assistant selects tool + arguments)</code></li>
+    <li><code>(tool result)</code> → <code>(assistant integrates result into answer)</code></li>
+  </ul>
+
+    <p>You are still doing <strong>next-token prediction</strong>, just on curated transcripts where the “correct” assistant text includes structured calls.</p>
+    <hr />
+</section>
+
+<section id="5-rlhf-and-alignment">
+  <h2>5. RLHF and Alignment</h2>
+
+  <h3>Beyond imitation</h3>
+
+    <p><strong>SFT teaches what humans demonstrated.</strong> <strong>RLHF-style alignment</strong> (reinforcement learning from human feedback) adjusts behavior toward <strong>preferences</strong> not fully covered by finite demos—tone, refusals, hedging, helpful-but-safe completions <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>. Demos are sparse: even huge SFT sets under-specify tradeoffs (e.g. how blunt vs. deferential to be when evidence is thin). Preference optimization pushes the policy toward <strong>indifference-curve</strong> behavior inferred from many cheap comparisons rather than from exhaustive expert prose.</p>
+    <p>Where SFT matches <strong>token-level</strong> teacher forcing on one continuation, RLHF matches <strong>trajectory-level</strong> scores: the same prompt can admit several fluent answers, and the training signal is which kinds of answers get higher reward. That lets the stack encode <strong>norms</strong> (“refuse harmful requests but stay useful”) that are easier to elicit as rankings than as perfect gold text <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+    <p>Cartoon distinction:</p>
+  <ul>
+    <li><strong>SFT:</strong> “Here is a good answer.”</li>
+    <li><strong>RLHF:</strong> “Among several answers, <strong>rank</strong> what humans prefer; generalize that preference.”</li>
+  </ul>
+
+  <h3>Typical RLHF stack</h3>
+
+  <ol>
+    <li><strong>Prompt and task coverage:</strong> Collect diverse instruction-style prompts (mix of natural tasks, refusals, creative asks) so the policy cannot overfit a narrow reward niche <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</li>
+    <li><strong>Sampling:</strong> The current policy generates <strong>several</strong> completions per prompt with some stochasticity so comparisons span both quality and style variation.</li>
+    <li><strong>Human (or model-assisted) comparison:</strong> Labelers pick better/worse (pairwise rankings or broader ordering); aggregations often assume a Bradley–Terry–style latent “preference strength.”</li>
+    <li><strong>Reward model (RM):</strong> Train a scalar scorer on <code>(prompt, response)</code> to predict <strong>win rates</strong> against held-out humans; the RM becomes a cheap surrogate for expensive labels <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</li>
+    <li><strong>RL optimization:</strong> Fine-tune the LM with <strong>PPO-style</strong> (or related) updates to maximize RM score while a <strong>KL</strong> term tethers the policy near the SFT initialization so outputs stay coherent and do not “reward-hack” into degenerate high-score strings <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</li>
+    <li><strong>Iterate:</strong> Refresh prompts, expand RM failure buckets, and repeat—the outer loop is as much <strong>data engineering</strong> as algorithm tweaks.</li>
+  </ol>
+
+    <p>Algorithms vary (PPO-like loops, <strong>DPO</strong> and relatives that optimize preferences without an explicit online RL loop by reframing the closed-form optimum under a Bradley–Terry model <a href="https://arxiv.org/abs/2305.18290">[DPO-2023]</a>), but the <strong>economic pattern</strong> is stable: <strong>preference data + optimization</strong>.</p>
+  <h3>Constitutional AI (concept)</h3>
+
+    <p>Instead of labeling everything externally, some recipes <strong>use model-generated critiques</strong> checked against written principles (“constitution”), then distill improved behavior <a href="https://arxiv.org/abs/2212.08073">[CAI-2022]</a>. Concretely, the <strong>assistant</strong> proposes a response, <strong>critiques</strong> it against short rules (“avoid illegal advice,” “flag uncertainty”), optionally <strong>revises</strong>, and a preference or loss is applied to prefer <strong>revisions that satisfy</strong> self-critique consistency. Human labeling shifts toward <strong>spot-checking principles and trajectories</strong> rather than writing every gold answer; oversight still governs which constitutions ship and how edge cases are adjudicated <a href="https://arxiv.org/abs/2212.08073">[CAI-2022]</a>. It reduces certain labeling loads but does <strong>not</strong> remove oversight requirements in deployment.</p>
+  <h3>Practical capabilities RLHF often improves</h3>
+
+    <p>Instruction-tuning plus preference optimization recipes report clearer <strong>helpfulness</strong> and <strong>harmlessness</strong> tradeoffs versus base LMs when evals include human judgments <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+  <ul>
+    <li>More consistent <strong>refusal</strong> with alternatives (“I can’t help with X, but Y is okay”).</li>
+    <li>Better <strong>calibration surface behaviors</strong>: admitting uncertainty, asking clarifying questions (still imperfect—never trust blindly).</li>
+    <li>Less gratuitous toxicity or sycophancy <strong>according to vendor preference curves</strong>.</li>
+  </ul>
+
+    <p><strong>Caution:</strong> Alignment shifts distributions; it can <strong>reduce raw capability</strong> on edge tasks or increase verbosity. That’s an intentional trade.</p>
+    <hr />
+</section>
+
+<section id="6-fine-tuning-open-models-for-tool-use">
+  <h2>6. Fine-tuning Open Models for Tool Use</h2>
+
+    <p>This is the section you ship with <strong>limited GPUs</strong>: your assistant loop (<a href="../docs/ai-mechanics.html">AI Mechanics</a>) needs reliable <strong><code>tool_calls</code></strong> JSON or XML snippets plus sane handling of errors.</p>
+  <h3>Option 1: Prompt engineering (zero weight updates)</h3>
+
+    <p><strong>What you do</strong></p>
+  <ul>
+    <li>Put <strong>machine-readable tool schemas</strong> in <code>system</code> (names, arguments, constraints).</li>
+    <li>Add <strong>3–15 worked examples</strong> (pseudo-dialogue showing ideal calls + follow-ups after results).</li>
+    <li>Specify <strong>failure modes</strong> (“If the tool errors, print JSON error verbatim and propose fix”).</li>
+  </ul>
+
+    <p><strong>When it works</strong></p>
+  <ul>
+    <li>Generally <strong>more reliable at ≥ ~13B</strong> instruction-tuned models <strong>with strong base alignment</strong>.</li>
+    <li>Small models <strong>forget constraints</strong>, hallucinate arguments, or emit malformed JSON under slight ambiguity.</li>
+  </ul>
+
+    <p><strong>Mitigations without training</strong></p>
+  <ul>
+    <li>Narrow tools (few parameters).</li>
+    <li>Validate JSON against schema server-side; <strong>bounce validation errors</strong> back into context (“your arguments failed: … try again”).</li>
+    <li>Reduce simultaneous tools exposed ( Progressive disclosure pattern).</li>
+  </ul>
+
+  <h3>Option 2: LoRA fine-tuning (adapter weights)</h3>
+
+    <p><strong>What it is</strong></p>
+    <p><strong>LoRA</strong> (Low-Rank Adaptation) freezes base weights and trains thin additive adapters <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a>:</p>
+    <p>\[ W' = W + BA \]</p>
+    <p>where \(B \in \mathbb{R}^{d×r}\), \(A \in \mathbb{R}^{r×k}\) with <strong>small rank</strong> \(r\) (often 8–128). Only \(A,B\) (and sometimes biases/layer norms) update.</p>
+    <p><strong>Rank selection (practical):</strong> start with <strong>r = 8 or 16</strong> when you only need format or tool-call tightening on a strong instruct model; raise toward <strong>32–128</strong> when the adapter must absorb <strong>new domain vocabulary</strong> or long multi-step patterns and evals plateau at low rank <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a>. Higher rank increases trainable parameters and overfit risk; pair with <strong>more diverse data</strong> before jumping from 64→128. If <strong>VRAM</strong> is the binding constraint, <strong>QLoRA</strong> (LoRA on 4-bit–quantized bases) preserves much of full-precision adaptation quality while fitting larger models on one consumer GPU <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>.</p>
+    <p><strong>Resource envelope (rule-of-thumb)</strong></p>
+  <ul>
+    <li><strong>Dataset:</strong> <strong>1k–10k</strong> curated examples often moves the needle for <strong>single-domain JSON</strong> <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>.</li>
+    <li><strong>Hardware:</strong> Many <strong>7B–13B</strong> setups fine-tune with <strong>1× 24GB GPU</strong> using quantization + gradient checkpointing <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>; <strong>70B</strong> typically needs multi-GPU or heavy offload — still cheaper than full FT.</li>
+    <li><strong>Time:</strong> <strong>Hours</strong>, not months — heavily dependent on implementation (Unsloth, HF trainers, axolotl, llama.cpp fine-tune forks).</li>
+  </ul>
+
+    <p><strong>Why LoRA is survival-grade</strong></p>
+  <ul>
+    <li>Smaller artifacts on disk (adapters may be <strong>tens to hundreds of MB</strong> vs full checkpoints <strong>13GB+</strong> per slice) <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a>.</li>
+    <li>Less <strong>catastrophic forgetting</strong> than full updates if kept conservative (LR, rank, early stopping).</li>
+  </ul>
+
+  <h3>Option 3: Full fine-tuning</h3>
+
+    <p>Update <strong>all</strong> weights.</p>
+    <p><strong>Pros</strong></p>
+  <ul>
+    <li>Maximum capacity to reshape behavior; can outperform LoRA if domain is huge and budget exists.</li>
+  </ul>
+
+    <p><strong>Cons</strong></p>
+  <ul>
+    <li><strong>VRAM</strong> explodes; needs sharded optimizers at scale (often still AdamW-family in modern stacks <a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a>).</li>
+    <li>Higher risk of <strong>forgetting</strong> unrelated skills unless Mixtures-of-recipes (replay data, regularization).</li>
+  </ul>
+
+    <p><strong>Rank vs. full FT:</strong> parameter-efficient adapters exist precisely because many adaptation tasks live in a <strong>low intrinsic dimension</strong>; full fine-tuning is justified when evals show <strong>systematic residual errors</strong> under the best LoRA/QLoRA recipe you can afford <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a> <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>. Reserve full FT when LoRA plateaus <strong>and</strong> you can afford stability diagnostics.</p>
+  <h3>Data format: schemas + training pairs</h3>
+
+    <p><strong>Schema snippet you might standardize in training</strong></p>
+    <pre><code>{
+  &quot;name&quot;: &quot;read_file&quot;,
+  &quot;description&quot;: &quot;Return UTF-8 text from path.&quot;,
+  &quot;parameters&quot;: {
+    &quot;type&quot;: &quot;object&quot;,
+    &quot;properties&quot;: {
+      &quot;path&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Absolute or workspace-relative path&quot;},
+      &quot;start_line&quot;: {&quot;type&quot;: &quot;integer&quot;, &quot;minimum&quot;: 1},
+      &quot;end_line&quot;: {&quot;type&quot;: &quot;integer&quot;, &quot;minimum&quot;: 1}
+    },
+    &quot;required&quot;: [&quot;path&quot;]
+  }
+}</code></pre>
+
+    <p><strong>Synthetic transcript fragment (assistant learns emitted convention)</strong></p>
+    <pre><code>{
+  &quot;messages&quot;: [
+    {&quot;role&quot;: &quot;system&quot;, &quot;content&quot;: &quot;Tools JSON schema:\n[{\&quot;name\&quot;:\&quot;read_file\&quot;,\&quot;args\&quot;:{\&quot;path\&quot;:\&quot;string\&quot;,\&quot;start_line?\&quot;:\&quot;int\&quot;,\&quot;end_line?\&quot;:\&quot;int\&quot;}}]\nEmit calls ONLY inside ```tool_calls JSON fenced block.&quot;},
+    {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Show lines 10–40 of src/server.ts&quot;},
+    {&quot;role&quot;: &quot;assistant&quot;, &quot;content&quot;: &quot;```tool_calls\n[{\&quot;name\&quot;:\&quot;read_file\&quot;,\&quot;arguments\&quot;:{\&quot;path\&quot;:\&quot;src/server.ts\&quot;,\&quot;start_line\&quot;:10,\&quot;end_line\&quot;:40}}]\n```&quot;}
+  ]
+}</code></pre>
+
+    <p>Follow it with a <strong>tool role message</strong> (if your template supports it) simulating file contents, then another assistant message integrating the result — mirrors production orchestration.</p>
+    <p><strong>Concrete sizing heuristic</strong></p>
+  <ul>
+    <li>Target <strong>~500 curated variants per tool</strong> (different natural-language intents + argument shapes + error rebounds).</li>
+    <li><strong>13 tools × ~500 → ~6,500</strong> dialogs — not a law, but a sane planning anchor before you compression-test smaller sets.</li>
+  </ul>
+
+    <p><strong>Composition tricks</strong></p>
+  <ul>
+    <li><strong>Templates:</strong> Generate systematic variations (“relative vs absolute paths”, “missing optional flags”).</li>
+    <li><strong>Hard negatives:</strong> Prompts where <strong>no tool</strong> should fire → assistant answers directly.</li>
+    <li><strong>Malformed recoveries:</strong> Pair invalid attempts with corrections after injected validator feedback.</li>
+  </ul>
+
+  <h3>Evaluation that matters</h3>
+
+    <p>Offline accuracy alone lies; track:</p>
+  <ul>
+    <li><strong>Schema-valid JSON rate</strong></li>
+    <li><strong>Correct tool name precision</strong></li>
+    <li><strong>Argument exactness vs fuzzy acceptance</strong></li>
+    <li><strong>Recovery after synthetic tool errors</strong></li>
+  </ul>
+
+    <hr />
+</section>
+
+<section id="7-what-you-can-skip">
+  <h2>7. What You Can Skip</h2>
+
+    <p>Given downloadable checkpoints:</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Stage</th>
+          <th>Skip?</th>
+          <th>Practical consequence</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Tokenizer training</td>
+          <td><strong>Yes</strong></td>
+          <td>Ship upstream tokenizer; recreate only if training new base LM</td>
+        </tr>
+        <tr>
+          <td>Pre-training</td>
+          <td><strong>Yes</strong></td>
+          <td>You inherit knowledge cutoff & biases baked into weights</td>
+        </tr>
+        <tr>
+          <td>SFT / alignment</td>
+          <td><strong>Often yes for prototyping</strong></td>
+          <td>Raw bases talk oddly and stray off-format; instruction models strongly preferred</td>
+        </tr>
+        <tr>
+          <td>Tool-use fine-tuning</td>
+          <td><strong>Depends</strong></td>
+          <td>Prompt-only viable at sufficient scale & disciplined runtime</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3>Recommended focus under constraint</h3>
+
+  <ol>
+    <li>Start from an <strong>instruction-tuned open model</strong> if possible (already assistant-shaped).</li>
+    <li>Layer <strong>rigorous runtime validation + retry loops</strong> (<a href="../docs/replication-guide.html">Replication Guide</a>).</li>
+    <li>Add <strong>LoRA tool tuning</strong> when prompt reliability fails cost thresholds.</li>
+  </ol>
+
+  <h3>If compute is extremely limited</h3>
+
+  <ul>
+    <li><strong>Prompt engineering only</strong> + accept lower reliability.</li>
+    <li><strong>System design compensation:</strong></li>
+  </ul>
+
+    <p>- Fewer, sharper tools - Explicit checklists in system text (short, stable) - Automated validators + one retry with structured error - Chunk user objectives (“micro-steps”) per weak-model playbook (<a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>)</p>
+    <hr />
+</section>
+
+<section id="mental-model-closing">
+  <h2>Mental Model Closing</h2>
+
+    <p>Training stacks are <strong>modular compression</strong>:</p>
+  <ol>
+    <li><strong>Tokenizer:</strong> compress text → discrete channel code <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> <a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a>.</li>
+    <li><strong>Pre-training:</strong> compress corpus → general dynamics <a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>.</li>
+    <li><strong>SFT:</strong> compress demonstrations → assistant-shaped policy <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</li>
+    <li><strong>RLHF / CAI:</strong> compress preferences → stylistic and ethical curvature <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> <a href="https://arxiv.org/abs/2212.08073">[CAI-2022]</a> <a href="https://arxiv.org/abs/2305.18290">[DPO-2023]</a>.</li>
+    <li><strong>Tool fine-tuning:</strong> compress operational transcripts → reliable actuator grammar <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a> <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>.</li>
+  </ol>
+
+    <p>You rarely rebuild from ore; you <strong>forge tools starting ingots someone else smelted</strong> — then harden the edges your deployment actually touches.</p>
+    <hr />
+</section>
+
+<section id="sources">
+  <h2>Sources</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Paper / report</th>
+          <th>Verifies in this document</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a href="https://arxiv.org/abs/1508.07947"><code>[BPE-2016]</code></a></td>
+          <td>Neural Machine Translation of Rare Words with Subword Units (Sennrich et al., 2016)</td>
+          <td>BPE merge algorithm, iterative pair merging, subword tokenization behavior</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/1808.06226"><code>[SENTENCEPIECE-2018]</code></a></td>
+          <td>SentencePiece (Kudo & Richardson, 2018)</td>
+          <td>Language-independent subword training/detokenization, whitespace handling, vocab tradeoffs</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a></td>
+          <td>Training language models to follow instructions with human feedback (Ouyang et al., 2022)</td>
+          <td>SFT as pipeline stage, masked assistant-only loss pattern, RLHF (RM + PPO, KL to SFT), helpfulness/harmlessness themes</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2212.08073"><code>[CAI-2022]</code></a></td>
+          <td>Constitutional AI: Harmlessness from AI Feedback (Bai et al., 2022)</td>
+          <td>Self-critique against written principles, revising responses, redistributing human oversight</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2305.18290"><code>[DPO-2023]</code></a></td>
+          <td>Direct Preference Optimization (Rafailov et al., 2023)</td>
+          <td>Preference optimization without explicit online RL / Bradley–Terry framing</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2106.09685"><code>[LORA-2021]</code></a></td>
+          <td>LoRA: Low-Rank Adaptation of Large Language Models (Hu et al., 2021)</td>
+          <td>Low-rank adapter decomposition, rank ranges, parameter-efficient adaptation</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2305.14314"><code>[QLORA-2023]</code></a></td>
+          <td>QLoRA: Efficient Finetuning of Quantized Language Models (Dettmers et al., 2023)</td>
+          <td>4-bit-style quantized fine-tuning, single-GPU feasibility, small curated dataset scales</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a></td>
+          <td>Llama 2 (Touvron et al., 2023)</td>
+          <td>Representative open pre-training token scale (~2T class), public recipe anchors</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td>
+          <td>The Llama 3 Herd of Models (Grattafiori et al., 2024)</td>
+          <td>Larger open flagship token scale (15T+ class), vocabulary/context scale context</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/1711.05101"><code>[ADAMW-2019]</code></a></td>
+          <td>Decoupled Weight Decay Regularization / AdamW (Loshchilov & Hutter, 2019)</td>
+          <td>Typical optimizer class for large-scale pre-training and fine-tuning</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+    <p>See <a href="../audit/sources.html">audit/SOURCES.md</a> for full citations, URLs, and additional references.</p>
+  <div class="references">
+    <h3>Further Reading</h3>
+    <ul>
+      <li><a href="https://arxiv.org/abs/1508.07947">Neural Machine Translation of Rare Words with Subword Units</a> — Original BPE tokenizer algorithm and merge statistics central to §2.</li>
+      <li><a href="https://arxiv.org/abs/1808.06226">SentencePiece: A simple and language independent subword tokenizer</a> — Library-level tokenizer training and vocabulary tradeoffs discussed in the BPE section.</li>
+      <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — Pipeline anchor for SFT masking and RLHF stages in §4–5.</li>
+      <li><a href="https://arxiv.org/abs/2212.08073">Constitutional AI: Harmlessness from AI Feedback</a> — Self-critique / principle-based alignment sketched in §5.</li>
+      <li><a href="https://arxiv.org/abs/2305.18290">Direct Preference Optimization</a> — Preference optimization alternative to online RL mentioned in §5.</li>
+      <li><a href="https://arxiv.org/abs/2106.09685">LoRA: Low-Rank Adaptation of Large Language Models</a> — Adapter math and rank guidance for §6.</li>
+      <li><a href="https://arxiv.org/abs/2305.14314">QLoRA: Efficient Finetuning of Quantized Language Models</a> — Quantized fine-tuning recipe for limited VRAM in §6.</li>
+      <li><a href="https://arxiv.org/abs/2307.09288">Llama 2: Open Foundation and Fine-Tuned Chat Models</a> — Representative token-scale anchors for pre-training discussion.</li>
+      <li><a href="https://arxiv.org/abs/2407.21783">The Llama 3 Herd of Models</a> — Larger-scale open pre-training reference (15T+ class) in §3.</li>
+      <li><a href="https://arxiv.org/abs/1711.05101">Decoupled Weight Decay Regularization</a> — AdamW optimizer class used in pre-training and SFT compute notes.</li>
+    </ul>
+  </div>
+</section>
+
+
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

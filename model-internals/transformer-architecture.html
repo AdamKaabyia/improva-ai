@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Transformer Architecture — What Happens Inside the Model — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false},{left:'\\(',right:'\\)',display:false},{left:'\\[',right:'\\]',display:true}]});"></script>
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="transformer-architecture.html" class="active">Transformer</a>
+      <a href="training.html">Training</a>
+      <a href="the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#1-the-transformer-architecture-birds-eye-view">The Transformer Architecture — Bird&#x27;s Eye…</a>
+      <a href="#2-embeddings-how-tokens-become-vectors">Embeddings — How Tokens Become Vectors</a>
+      <a href="#3-attention-heads-what-each-one-does">Attention Heads — What Each One Does</a>
+      <a href="#4-feed-forward-networks-where-knowledge-lives">Feed-Forward Networks — Where Knowledge L…</a>
+      <a href="#5-residual-connections-how-information-flows">Residual Connections — How Information Flows</a>
+      <a href="#6-the-output-head-from-vectors-to-tokens">The Output Head — From Vectors to Tokens</a>
+      <a href="#7-concrete-walkthrough-one-token-through-all-layers">Concrete Walkthrough — One Token Through…</a>
+      <a href="#closing-orientation-for-rebuilders">Closing orientation for rebuilders</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+<h1>Transformer Architecture — What Happens Inside the Model</h1>
+
+<p>This document walks through a modern decoder-only transformer (the family used by Claude, GPT, and similar assistants) <strong>layer by layer</strong>, from token IDs to probabilities over the next token. It is written for readers who want <strong>mechanistic intuition</strong> strong enough to guide reading papers, inspecting weights, or sketching a reimplementation.</p>
+<p>Throughout, numbers like <strong>4096–8192</strong> for hidden width, <strong>~80</strong> layers, and <strong>~64</strong> heads are <strong>representative</strong> of large production chat models; exact architectures vary by vendor and release.</p>
+<hr />
+<section id="1-the-transformer-architecture-birds-eye-view">
+  <h2>1. The Transformer Architecture — Bird&#x27;s Eye View</h2>
+
+    <p>A decoder-only transformer is a stack that repeatedly <strong>mixes information across token positions</strong> (attention) and <strong>updates each position using a large learned lookup-like computation</strong> (feed-forward). Training teaches both mechanisms where to route facts, syntax, and task cues.</p>
+  <h3>Pipeline (conceptual)</h3>
+
+    <pre class="diagram"><code>Token IDs:    [1012, 4421, …, 8891]
+      │
+      ▼
+┌─────────────────┐
+│ Token embedding │  (+ position encoding: sinusoidal / learned / RoPE)
+│ + LayerNorm     │
+└────────┬────────┘
+         │
+         ▼
+┌──────────────────────────────────────────────────────────────┐
+│           Repeat N times (e.g. N ≈ 80 in large models)        │
+│  ┌────────────────────────────────────────────────────────┐   │
+│  │ Block i                                               │   │
+│  │                                                        │   │
+│  │   x ─────────────────────────────────────────►  (+)──┼──►│  residual
+│  │   │                                                    │   │
+│  │   ▼                                                    │   │
+│  │ LayerNorm ─► Multi-Head Self-Attention ────────────────┘   │
+│  │                                                        │   │
+│  │   x ─────────────────────────────────────────►  (+)──┐   │
+│  │   │                                                   │   │
+│  │   ▼                                                   │   │
+│  │ LayerNorm ─► Feed-Forward Network (MLP) ─────────────┘   │
+│  └────────────────────────────────────────────────────────┘   │
+└──────────────────────────────────────────────────────────────┘
+         │
+         ▼
+┌─────────────────┐
+│ Final LayerNorm │
+└────────┬────────┘
+         │
+         ▼
+┌─────────────────┐
+│ Linear &quot;head&quot;   │   hidden_dim → vocab_size (often ~50k–200k)
+└────────┬────────┘
+         │
+         ▼
+┌─────────────────┐
+│ Softmax         │   logits → probability distribution P(next token | context)
+└─────────────────┘</code></pre>
+
+  <h3>One transformer block (detail)</h3>
+
+    <p>Within each block, <strong>Pre-LN</strong> (LayerNorm before sublayers) is standard in modern stacks <a href="https://arxiv.org/abs/2002.04745"><code>[PRE-LN-2020]</code></a>. The original Transformer placed normalization <em>after</em> each sublayer (Post-LN), but this led to training instabilities at depth — gradients through the residual stream could explode or vanish before reaching early layers. Pre-LN fixes this by normalizing <em>inputs</em> to each sublayer, keeping the residual stream's magnitude predictable across all layers <a href="https://arxiv.org/abs/2002.04745"><code>[PRE-LN-2020]</code></a> §3. Most open-weight models (Llama, Qwen, Mistral) use Pre-LN with <strong>RMSNorm</strong> rather than full LayerNorm <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a> §3.2.</p>
+  <ol>
+    <li><strong>Residual stream</strong> holds the main representation at full width \(d_{\text{model}}\).</li>
+    <li><strong>Attention sublayer:</strong> Norm → multi-head self-attention → output added back into the stream.</li>
+    <li><strong>FFN sublayer:</strong> Norm → two-layer MLP with expansion (often ×4) → output added back.</li>
+  </ol>
+
+    <p>Residual connections are <strong>additive</strong> <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §5.1: each sublayer produces an update that is <strong>summed</strong> into the same residual channel, so gradients and information can flow across depth without being forced through every nonlinear gate. This design means each sublayer only needs to learn a <strong>delta</strong> — the correction to apply — rather than recomputing the full representation from scratch.</p>
+  <h3>Scale (order-of-magnitude)</h3>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Quantity</th>
+          <th>Typical large assistant-scale ballpark</th>
+          <th>Concrete reference</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Parameters</td>
+          <td>Tens of billions (e.g. <strong>~70B+</strong> for strong open-weight chat models; frontier closed models are larger)</td>
+          <td>Llama 3: 8B / 70B / 405B <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td>
+        </tr>
+        <tr>
+          <td>Layers \(N\)</td>
+          <td>On the order of <strong>~80</strong> (40–120+ depending on family)</td>
+          <td>Llama 3 70B: 80 layers <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a> Table 1</td>
+        </tr>
+        <tr>
+          <td>Hidden width \(d_{\text{model}}\)</td>
+          <td>Often <strong>4096–8192</strong> (smaller for mid models, larger for flagship)</td>
+          <td>Llama 3 70B: 8192 <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a> Table 1</td>
+        </tr>
+        <tr>
+          <td>Attention heads</td>
+          <td>Often <strong>32–64+</strong> per layer (chosen so \(d_{\text{model}} / H = d_{\text{head}}\) is typically 64–128)</td>
+          <td>Llama 3 405B: 128 heads <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td>
+        </tr>
+        <tr>
+          <td>Head dimension \(d_{\text{head}}\)</td>
+          <td>\(d_{\text{model}} / H\); commonly <strong>64–128</strong></td>
+          <td>8192 / 64 = 128 per head</td>
+        </tr>
+        <tr>
+          <td>KV heads (GQA)</td>
+          <td>Fewer than Q heads; share K/V across groups to reduce KV-cache size</td>
+          <td>Llama 3 70B: 8 KV heads <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a>, Llama 2: introduced GQA <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a> §3.2</td>
+        </tr>
+        <tr>
+          <td>Vocabulary</td>
+          <td><strong>32k–200k</strong> token types</td>
+          <td>Llama 3: 128k tokens <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+    <p>These choices trade off <strong>capacity</strong>, <strong>memory</strong>, and <strong>parallelism</strong>. Width grows representation richness per token; depth grows <strong>sequential computation steps</strong> available for syntax, semantics, and multi-hop reasoning. The shift from full Multi-Head Attention to <strong>Grouped-Query Attention</strong> (GQA) in Llama 2 and successors <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a> §3.2 halves or quarters KV-cache memory at minimal quality cost — critical for serving long contexts.</p>
+    <hr />
+</section>
+
+<section id="2-embeddings-how-tokens-become-vectors">
+  <h2>2. Embeddings — How Tokens Become Vectors</h2>
+
+  <h3>Token embedding as a lookup table</h3>
+
+    <p>The tokenizer maps raw bytes or text to an integer <strong>token ID</strong> \(t \in \{0, \ldots, V-1\}\). The first learned matrix is <strong>\(E \in \mathbb{R}^{V \times d_{\text{model}}}\)</strong>.</p>
+    <p>For token ID \(t\), the embedding is <strong>row \(t\)</strong> of \(E\):</p>
+    <p>\[
+\mathbf{x}_i^{(0)} = E[t_i] \in \mathbb{R}^{d_{\text{model}}}
+\]</p>
+
+    <p>So <strong>each token type</strong> has one <strong>fixed vector</strong> (until fine-tuned). That vector must encode everything “default” about that token’s role—letters, morphemes, common keywords, punctuation—before deeper layers refine meaning using context.</p>
+    <p><strong>Why a table?</strong> It is the simplest dense parameterization: the model gets <strong>one tunable prototype per vocabulary item</strong>. Similar tokens (frequent in similar contexts during training) tend to land near each other in vector space because gradients pull their rows toward compatible predictions.</p>
+  <h3>Semantic neighborhoods (concrete)</h3>
+
+    <p>Embeddings are <strong>not</strong> magic dictionaries; they are <strong>statistics summaries</strong> shaped by the distributional hypothesis — words appearing in similar contexts land near each other in vector space. Still, after training on massive corpora:</p>
+  <ul>
+    <li>The vector for <strong><code>def</code></strong> in a codebase-heavy mixture often sits closer to <strong><code>function</code></strong>, <strong><code>class</code></strong>, <strong><code>return</code></strong> than to unrelated rare strings.</li>
+    <li>The vector for <strong><code>definition</code></strong> (dictionary sense) may differ depending on whether the tokenizer merges it as one token or splits it; if merged, that row reflects <strong>both</strong> senses until context disambiguates in upper layers.</li>
+    <li><strong>Python <code>def</code></strong> vs English “definition”: upper layers read surrounding tokens (<code>:</code> indentation, <code>(</code> argument lists, docstrings) and rotate/refine the residual so “this is a code keyword” dominates.</li>
+  </ul>
+
+  <ul>
+    <li><strong>Numeric tokens</strong> like <code>128</code> or <code>4096</code> cluster with other numbers but also with their contextual role — "128 attention heads" vs "128 bytes" are disambiguated only by upper layers, not by the embedding alone.</li>
+  </ul>
+
+    <p>So: <strong>embedding = prior</strong>, <strong>context = likelihood</strong>; layers reshape the residual stream toward the right interpretation. The embedding table typically accounts for \(V \times d_{\text{model}}\) parameters — for Llama 3's 128k vocabulary at width 8192, that is over <strong>1 billion</strong> parameters in embeddings alone <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a>.</p>
+  <h3>Positional information</h3>
+
+    <p>Self-attention, naively, is <strong>permutation-invariant</strong> over tokens. Positional encoding breaks that symmetry.</p>
+    <p><strong>Sinusoidal (original Transformer)</strong> <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §3.5: fixed sine/cosine functions of position added to embeddings, using frequencies at exponentially spaced wavelengths so each dimension encodes position at a different scale. The model learns to read specific dimensions as <strong>relational biases</strong> (e.g. local neighborhoods). Sinusoidal encodings are deterministic — no additional parameters — and were designed to let the model attend to relative positions via linear combinations of the sinusoidal features.</p>
+    <p><strong>Learned absolute positions:</strong> add a trainable vector \(\mathbf{p}_i\) for each position index \(i\), up to max sequence length. Simple and effective when sequence lengths at train time cover inference. The downside: the model cannot generalize to positions it never saw during training (hard length ceiling).</p>
+    <p><strong>RoPE (Rotary Position Embedding)</strong> <a href="https://arxiv.org/abs/2104.09864"><code>[ROPE-2021]</code></a> — used by Llama <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a>, Qwen <a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a>, Mistral <a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a>, and most modern open-weight LLMs: instead of adding a vector, positions modify <strong>Q</strong> and <strong>K</strong> by a rotation that depends on \(i\). That yields <strong>relative</strong> sensitivity (how far apart tokens are) encoded inside attention’s geometry, often improving length extrapolation and sharp local attention patterns. The key formula: positions modify Q and K by rotating consecutive pairs of dimensions by angles \(\theta_m \cdot i\), where \(\theta_m = 10000^{-2m/d}\) and \(i\) is the position index <a href="https://arxiv.org/abs/2104.09864"><code>[ROPE-2021]</code></a> §3.4. This means the dot product \(\mathbf{q}_i \cdot \mathbf{k}_j\) depends only on the <strong>relative</strong> distance \(i - j\), not absolute indices, enabling <strong>context extension</strong> beyond training length via frequency interpolation (NTK-aware scaling, YaRN).</p>
+    <p>For rebuilders: RoPE changes <strong>how Q/K are formed</strong>, not the token embedding table itself; <strong>V</strong> is typically unrotated. The rotation is applied in 2D pairs along the head dimension — see <a href="the-math.html">The Math</a> §3 for the exact formula.</p>
+  <h3>Putting it together for one position</h3>
+
+    <p>For token index \(i\):</p>
+    <p>\[
+\mathbf{h}_i^{(\text{after embed})} = E[t_i] + \mathbf{p}_i \quad (\text{additive case})
+\]</p>
+
+    <p>or, with RoPE, embeddings feed the first block while rotations inject position inside attention. The additive case (sinusoidal or learned) makes the first-block input a <strong>sum</strong> of token identity and position identity; RoPE defers position injection to the attention computation itself, which can be cleaner for relative-distance reasoning <a href="https://arxiv.org/abs/2104.09864"><code>[ROPE-2021]</code></a> §3.</p>
+    <hr />
+</section>
+
+<section id="3-attention-heads-what-each-one-does">
+  <h2>3. Attention Heads — What Each One Does</h2>
+
+    <p>Multi-head attention runs <strong>several attention mechanisms in parallel</strong> with <strong>different learned projections</strong> <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §3.2. Empirically, heads <strong>specialize</strong>: some track <strong>local syntax</strong>, some implement <strong>semantic retrieval</strong>, some <strong>copy</strong> from context, some support <strong>induction</strong> (repeat structure) <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a>. This specialization is not designed — it emerges from gradient descent because different heads receive different gradient signals based on which token-pair relationships reduce loss most effectively.</p>
+  <h3>Per-head mechanics (Q / K / V)</h3>
+
+    <p>For each head \(h\), learned matrices map the hidden state \(\mathbf{x}_i\) at position \(i\) to:</p>
+  <ul>
+    <li><strong>Query</strong> \(\mathbf{q}_i^h = W_Q^h \mathbf{x}_i\) — “what am I looking for?”</li>
+    <li><strong>Key</strong> \(\mathbf{k}_j^h = W_K^h \mathbf{x}_j\) — “what do I advertise as matchable content at position \(j\)?”</li>
+    <li><strong>Value</strong> \(\mathbf{v}_j^h = W_V^h \mathbf{x}_j\) — “if you attend here, what vector should I inject?”</li>
+  </ul>
+
+    <p>Attention weights (scalar per pair \(i,j\)):</p>
+    <p>\[
+a_{ij}^h = \frac{\exp\left(\mathbf{q}_i^h \cdot \mathbf{k}_j^h / \sqrt{d_{\text{head}}}\right)}{\sum_{j' \le i} \exp\left(\mathbf{q}_i^h \cdot \mathbf{k}_{j'}^h / \sqrt{d_{\text{head}}}\right)}
+\]</p>
+
+    <p>Decoder blocks use a <strong>causal mask</strong>: \(j > i\) is forbidden so future tokens cannot be seen during training or autoregressive generation.</p>
+    <p>Output at \(i\) for head \(h\):</p>
+    <p>\[
+\mathbf{o}_i^h = \sum_{j \le i} a_{ij}^h \, \mathbf{v}_j^h
+\]</p>
+
+    <p>Head outputs are <strong>concatenated</strong> and passed through \(W_O\) to return to <strong>\(d_{\text{model}}\)</strong>.</p>
+    <p>The \(\sqrt{d_{\text{head}}}\) scaling prevents dot products from growing so large that softmax saturates (near one-hot), which would shrink gradients <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §3.2.1. Without this scaling, for typical \(d_{\text{head}} = 128\), the variance of dot products grows proportionally with dimension, pushing softmax toward deterministic one-hot outputs and starving non-dominant positions of gradient signal.</p>
+  <h3>What different heads tend to learn</h3>
+
+    <p>These labels come from <strong>interpretability research</strong> — notably Anthropic's work on induction heads <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a> and broader mechanistic interpretability studies. Results were established on smaller models; large models are messier but show the same broad families.</p>
+    <p><strong>Syntax heads</strong></p>
+  <ul>
+    <li>Match <strong>delimiter pairs</strong>: parentheses, brackets, braces, string quotes.</li>
+    <li>Track <strong>indentation-like structure</strong> when newline/whitespace tokens exist.</li>
+    <li>Maintain <strong>local agreement</strong> (e.g. opening <code>&quot;&quot;&quot;</code> predicting closing).</li>
+  </ul>
+
+    <p>They often show <strong>short-range</strong>, <strong>high-precision</strong> attention patterns.</p>
+    <p><strong>Semantic heads</strong></p>
+  <ul>
+    <li>Link a <strong>variable mention</strong> back to its <strong>binding site</strong> or definition span.</li>
+    <li>Align <strong>function name at call site</strong> with <strong>signature</strong> earlier in context.</li>
+    <li>Connect <strong>pronouns</strong> or <strong>descriptive phrases</strong> to <strong>antecedents</strong> (in dialogue, instructions, or docs).</li>
+  </ul>
+
+    <p>These heads often exhibit <strong>longer jumps</strong> when context window allows.</p>
+    <p><strong>Copy heads</strong></p>
+  <ul>
+    <li>Implement <strong>pointer-like</strong> behavior: attend strongly to a prior substring and <strong>pull its value vectors forward</strong>.</li>
+    <li>Critical when the desired output <strong>reproduces</strong> chunks of context: quotations, file paths, hashes, <strong>exact tool arguments</strong>, or <strong>diff-friendly</strong> lines.</li>
+  </ul>
+
+    <p>For tooling-heavy assistants, copy-like behavior is how models avoid paraphrasing paths into subtly wrong strings—when training and RLHF reward precise adherence.</p>
+    <p><strong>Conversation / instruction heads</strong></p>
+  <ul>
+    <li>Route <strong>user intent</strong> tokens into the <strong>assistant state</strong>.</li>
+    <li>Align assistant continuation with <strong>constraints</strong> (“must call tool”, “answer briefly”).</li>
+    <li>Connect <strong>system preamble</strong> norms (tone, safety categories) into token-level decisions.</li>
+  </ul>
+
+    <p>They overlap with semantic heads but skew toward <strong>role boundaries</strong> and <strong>discourse structure</strong>.</p>
+    <p><strong>Induction heads (pattern completion)</strong></p>
+    <p>A canonical circuit:</p>
+  <ol>
+    <li>Earlier in context: pattern <strong><code>A … B</code></strong> (e.g. repeated <code>(task, answer)</code> pairs).</li>
+    <li>Later: new <strong><code>A</code></strong> appears.</li>
+    <li>Head attends so that the representation at the <strong><code>B</code> slot</strong> is influenced by <strong>prior <code>B</code></strong> instances.</li>
+  </ol>
+
+    <p>This is one mechanistic story for <strong>in-context learning</strong>: not gradient descent inside weights at inference time, but <strong>activation-driven retrieval</strong> over the prompt <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a> §3. Anthropic's research found that induction heads appear early in training (a phase transition around 500–2000 steps in small models) and correlate with a sudden jump in in-context learning ability, suggesting they are a <strong>necessary circuit</strong> rather than an optional optimization <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a> §4.</p>
+  <h3>Multi-head as ensemble</h3>
+
+    <p>Heads <strong>divide labor</strong> because \(d_{\text{head}}\) is smaller than \(d_{\text{model}}\); each head lives in a <strong>lower-dimensional subspace</strong> for comparing queries and keys <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §3.2. The original paper found that 8 heads outperformed 1 head of the same total dimension, and performance continued improving up to a point — with diminishing returns beyond a head count that saturates the model's representational needs.</p>
+    <p>Diversity emerges because gradients allocate different <strong>binding tasks</strong> to different projections. With \(H = 64\) heads and \(d_{\text{head}} = 128\), each head can represent \(128 \times 128 = 16\text{k}\) distinct query-key interaction patterns — but the <strong>combination</strong> of all heads gives the layer \(H\) independent "channels" for routing information across positions. The concatenation and subsequent \(W_O\) projection then <strong>mix</strong> head outputs, allowing cross-head interactions in the residual stream.</p>
+    <p><strong>Grouped-Query Attention (GQA)</strong> <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a> §3.2 modifies this: instead of each head having its own \(K, V\) projections, groups of query heads share the same key-value pair. For example, Llama 3 70B uses 64 query heads but only 8 KV heads <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a>, reducing KV-cache memory by 8× while retaining most of the multi-head expressiveness. The quality tradeoff is small because K/V patterns tend to be less diverse than Q patterns across heads.</p>
+    <hr />
+</section>
+
+<section id="4-feed-forward-networks-where-knowledge-lives">
+  <h2>4. Feed-Forward Networks — Where Knowledge Lives</h2>
+
+    <p>Within each block, after attention mixes information across positions, the <strong>position-wise FFN</strong> (often called MLP) updates <strong>each token representation independently</strong>:</p>
+    <p>\[
+\mathrm{FFN}(\mathbf{x}_i) = W_2 \, \sigma(W_1 \mathbf{x}_i + \mathbf{b}_1) + \mathbf{b}_2
+\]</p>
+
+    <p>Typical shapes:</p>
+  <ul>
+    <li>\(W_1 \in \mathbb{R}^{(4 d_{\text{model}}) \times d_{\text{model}}}\) (<strong>expand ~4×</strong>)</li>
+    <li>\(\sigma\) = <strong>GeLU</strong>, <strong>SiLU/Swish</strong>, or ReLU variants depending on family</li>
+    <li>\(W_2\) contracts back to \(d_{\text{model}}\)</li>
+  </ul>
+
+    <p><strong>SwiGLU</strong> variants <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a> §3.2 replace the inner activation with <strong>gated</strong> linear pairs: the input is projected through two parallel matrices, one through SiLU activation, and the results are element-wise multiplied before the down-projection. This uses three weight matrices instead of two, adding ~50% more parameters per FFN but empirically improving quality per FLOP. The gating lets the network <strong>selectively suppress</strong> dimensions, acting as a learned feature filter. Llama 2/3, Qwen 2.5, and Mistral all use SwiGLU <a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a>, <a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a>, <a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a>. Parameter counts and empirical quality shift accordingly—still “expand, nonlinear mix, contract.”</p>
+  <h3>What FFNs store</h3>
+
+    <p>Research via probing and causal interventions suggests that FFNs act as the model's primary <strong>knowledge store</strong> — distinct from attention, which primarily <em>routes</em> information between positions:</p>
+  <ul>
+    <li><strong>Lexical and factual associations</strong> often route through MLP updates. Causal tracing experiments show that knocking out specific MLP layers can erase factual recall while leaving syntax intact. These associations often route through MLP updates (“Paris ↔ France”, API behaviors).</li>
+    <li><strong>Style and register switches</strong> (code vs prose) combine attention routing <strong>with</strong> MLP feature updates.</li>
+    <li><strong>Tool/schema-shaped computations</strong> can crystallize as <strong>activation patterns</strong> that fire when certain triggers appear (e.g. JSON-ish structure). When the model has been fine-tuned for tool use <a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a>, specific MLP neurons activate in response to tool-triggering patterns.</li>
+    <li><strong>Negation and correction circuits</strong>: when context says "X is <strong>not</strong> Y", MLPs in later layers learn to suppress the default X-to-Y association that earlier layers activated — a form of <strong>iterative refinement</strong> through depth.</li>
+  </ul>
+
+    <p>Unlike attention, which explicitly compares positions, the FFN is a <strong>key-value associative bottleneck</strong>: each position gets <strong>\(d_{\text{ff}}\)</strong> intermediate dimensions to <strong>superpose</strong> many candidate transformations; training chooses sparse-ish effective circuits inside that width. The FFN accounts for roughly <strong>two-thirds</strong> of a transformer block's parameters <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §3.3.</p>
+  <h3>Analogy that survives engineering scrutiny</h3>
+
+  <ul>
+    <li><strong>Attention:</strong> “<strong>Which context tokens should influence me now?</strong>” — <strong>routing / addressing</strong>.</li>
+    <li><strong>FFN:</strong> “<strong>Given what I now represent locally, what update should I apply?</strong>” — <strong>processing / recall-like transforms</strong>.</li>
+  </ul>
+
+    <p>Neither acts alone: attention <strong>writes cross-token affordances</strong> into the residual; FFN <strong>executes large nonlinear edits</strong> on that enriched vector. The original Transformer paper <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> introduced both as equal partners in each block — and the ratio of compute between them (roughly 1:2 attention:FFN by parameter count) has remained remarkably stable across architectures since 2017.</p>
+    <hr />
+</section>
+
+<section id="5-residual-connections-how-information-flows">
+  <h2>5. Residual Connections — How Information Flows</h2>
+
+    <p>Every sublayer returns \(\mathbf{x} + f(\mathrm{LayerNorm}(\mathbf{x}))\) (Pre-LN) or equivalently adds \(f(\cdot)\) into the stream (ordering differs by variant). The <strong>residual stream</strong> is therefore:</p>
+    <p>\[
+\mathbf{r}_{i}^{(\ell+1)} = \mathbf{r}_{i}^{(\ell)} + \Delta_{\text{attn}}^{(\ell)}(\mathbf{r}^{(\ell)}) + \Delta_{\text{ffn}}^{(\ell)}(\cdots)
+\]</p>
+
+    <p>(with normalization placements folded into the functions as implemented).</p>
+  <h3>Why depth works additively</h3>
+
+    <p>Deep stacks implement <strong>iterative inference</strong>:</p>
+  <ol>
+    <li>Early layers <strong>clean token identities</strong>, <strong>local syntax</strong>, <strong>positional scaffolding</strong>.</li>
+    <li>Mid layers <strong>bind entities</strong>, <strong>follow discourse</strong>, <strong>plan multi-token structures</strong>.</li>
+    <li>Late layers <strong>commit</strong> to <strong>surface form</strong>: punctuation shape for JSON/tool calls, closing delimiters, politeness markers.</li>
+  </ol>
+
+    <p>Because residuals carry forward, <strong>early signals need not be perfectly re-derived later</strong> — they persist unless later layers explicitly overwrite components via large updates <a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a> §5.1. This is why transformers can be much deeper than architectures without residuals: gradients flow through the <strong>identity shortcut</strong> even when sublayer gradients vanish, keeping all layers trainable.</p>
+  <h3>Highway and ramps metaphor</h3>
+
+    <p>Think of \(\mathbf{r}^{(\ell)}\) as a <strong>multi-lane highway</strong> carrying superposed features (syntax lane, semantics lane, task lane). Attention is an <strong>off-ramp</strong> that <strong>reads other positions</strong> and merges back a summary; FFN is an <strong>off-ramp</strong> into a <strong>wide nonlinear side compute</strong> then merges back.</p>
+    <p>Interpretability work sometimes <strong>reads subspaces</strong> of the residual as specializing over depth; training does not label those lanes, but gradients organize them. This metaphor is not just pedagogical — it directly maps to how residual stream analysis works in practice: researchers project the residual at each layer onto learned directions and find that <strong>information accumulates monotonically</strong> rather than being destroyed and recreated <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a>.</p>
+  <h3>Decision accumulation (example timeline)</h3>
+
+    <p>These layer bands are <strong>illustrative</strong>, not literal boundaries:</p>
+  <ul>
+    <li><strong>Layer ~20:</strong> residual encodes <strong>task class</strong> (“user wants filesystem read”, “question about math”).</li>
+    <li><strong>Layer ~40:</strong> residual encodes <strong>chosen affordance</strong> (“call Read tool vs answer from memory”).</li>
+    <li><strong>Layer ~80:</strong> residual emphasizes <strong>token-level detail</strong> (brace-delimited payload, quoting style).</li>
+  </ul>
+
+    <p>So “understanding” is not one hidden moment—it is <strong>distributed iteration</strong>. Each layer adds a small refinement, and the final representation is the <strong>sum</strong> of all these refinements plus the original embedding. In an 80-layer model <a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a>, the residual has passed through 160 sublayers (80 attention + 80 FFN), each contributing its delta.</p>
+    <hr />
+</section>
+
+<section id="6-the-output-head-from-vectors-to-tokens">
+  <h2>6. The Output Head — From Vectors to Tokens</h2>
+
+    <p>After the final block (often plus final LayerNorm), each position \(i\) has \(\mathbf{h}_i \in \mathbb{R}^{d_{\text{model}}}\).</p>
+  <h3>Unembedding / LM head</h3>
+
+    <p>A linear map \(W_U \in \mathbb{R}^{V \times d_{\text{model}}}\) (sometimes <strong>tied</strong> to \(E^\top\) to save parameters) produces <strong>logits</strong>:</p>
+    <p>\[
+\mathbf{z}_i = W_U \mathbf{h}_i, \quad z_{i,k} = \text{score for vocabulary id } k \text{ at position } i
+\]</p>
+
+    <p>Softmax yields <strong>next-token probabilities</strong> at each step during teacher forcing; at generation time we care about the <strong>final</strong> generated position’s distribution.</p>
+  <h3>Sampling vs argmax</h3>
+
+  <ul>
+    <li><strong>Greedy:</strong> pick \(\arg\max_k z_k\).</li>
+    <li><strong>Sampling:</strong> draw from \(\mathrm{softmax}(\mathbf{z} / T)\) with temperature \(T\), or use top-\(p\)/top-\(k\) truncation.</li>
+  </ul>
+
+    <p>In practice, temperature \(T\) controls diversity: \(T < 1\) sharpens the distribution (more deterministic), \(T > 1\) flattens it (more creative). Top-\(p\) (nucleus) sampling truncates to the smallest set of tokens whose cumulative probability exceeds \(p\) (commonly 0.9–0.95), discarding the long tail of unlikely tokens. Top-\(k\) simply keeps the \(k\) most probable tokens.</p>
+    <p>Assistants often use <strong>structured decoding</strong> when emitting tool JSON: constrain tokens to valid syntax (grammar or finite-state masks). Mechanically that’s still “logits → masked softmax → choice.”</p>
+  <h3>KV-cache (autoregressive inference)</h3>
+
+    <p>Attention at step \(t\) needs <strong>keys and values</strong> for <strong>all prior positions</strong> \(1..t-1\). Those depend on earlier tokens’ hidden states through projection matrices <strong>\(W_K, W_V\)</strong>.</p>
+    <p>Observation: when appending one new token, prior tokens’ contributions to <strong>\(K\)</strong> and <strong>\(V\)</strong> <strong>do not change</strong> (weights are fixed; prefix states are fixed).</p>
+    <p>The KV-cache is one of the most important implementation details for inference performance. Without it, generating \(t\) tokens would require \(O(t^2)\) total attention computation (recomputing all prior positions at each step). With it, each step is incremental. Modern serving systems like vLLM use <strong>PagedAttention</strong> to manage KV-cache memory efficiently, reducing fragmentation by allocating cache in non-contiguous pages <a href="https://arxiv.org/abs/2309.06180"><code>[VLLM-2023]</code></a>.</p>
+    <p>So implementations <strong>cache</strong> each layer’s \(K,V\) tensors for past positions and only compute <strong>new rows</strong> for the latest token. That reduces compute from <strong>\(O(t)\) full-length recomputation</strong> toward <strong>incremental</strong> work per step—while memory still grows <strong>\(O(t)\)</strong> with context length.</p>
+  <h3>Complexity sketch</h3>
+
+  <ul>
+    <li><strong>Prefill</strong> (processing the prompt of length \(L\)): roughly <strong>\(O(L^2)\)</strong> attention material (pairwise compatibilities), times depth.</li>
+    <li><strong>Decode</strong> one more token with cache: <strong>\(O(L)\)</strong> attention memory ops against cached prefix per layer (linear in context), plus FFN cost <strong>\(O(1)\)</strong> per layer on the <strong>single new column</strong>.</li>
+  </ul>
+
+    <p>Large \(L\) is why <strong>long-context</strong> models stress bandwidth and attention kernels, and why <strong>sparse / sliding / hybrid</strong> attentions exist <a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a> (not covered here but motivated by this budget). For a concrete sense of scale: at 128k context on a 70B model, the KV-cache alone can consume <strong>~40 GB</strong> of VRAM (see <a href="../docs/context-window.html">Context Window</a> §5 for worked arithmetic).</p>
+    <hr />
+</section>
+
+<section id="7-concrete-walkthrough-one-token-through-all-layers">
+  <h2>7. Concrete Walkthrough — One Token Through All Layers</h2>
+
+    <p><strong>Scenario:</strong> The model has generated assistant text ending with:</p>
+  <blockquote><p>“The user wants to read a file, so I should <strong>call</strong> …”</p></blockquote>
+
+    <p>We trace the <strong>next</strong> predicted token after <strong><code>call</code></strong>, assuming the assistant is trained to emit <strong>tool calls</strong> as JSON-like or brace-delimited blobs.</p>
+  <h3>Step 0 — Tokenization and embedding</h3>
+
+    <p>Suppose <strong><code>call</code></strong> is its own token (it often is in English-heavy tokenizers). Its ID indexes row \(E[t_{\text{call}}]\): a <strong>4096-dimensional</strong> vector (example width).</p>
+    <p>That vector is <strong>generic prior</strong> about “call” across corpora—telephony, function calls, “call to action”—until position encodings and deeper layers contextualize.</p>
+  <h3>Layers 1–10 — Surface form and local glue</h3>
+
+  <ul>
+    <li><strong>Normalize local syntax:</strong> “The user wants …” bracketing, comma cadence.</li>
+    <li><strong>Early heads:</strong> attach <strong>function words</strong> to <strong>content words</strong>, stabilize phrase boundaries.</li>
+    <li><strong>Early FFN:</strong> enrich token with <strong>register</strong> cues (“instruction following”, “assistant voice”).</li>
+  </ul>
+
+    <p>Mechanically, these layers rely on <strong>syntax heads</strong> <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a> with short-range attention patterns and early FFN layers that activate on common register markers. By ~10, the residual likely reflects <strong>declarative plan language</strong> (“I should”) compatible with <strong>action</strong>, not final JSON yet.</p>
+  <h3>Layers 11–30 — Semantics and schema alignment</h3>
+
+  <ul>
+    <li><strong>Semantic heads:</strong> link <strong>read</strong> ↔ <strong>file</strong> ↔ prior mentions of paths if present in context window.</li>
+    <li><strong>Instruction heads:</strong> bias toward <strong>tool-use policy</strong> learned from RLHF / documentation mixtures—when user intent matches filesystem verbs, <strong>tool invocation</strong> becomes a attractor.</li>
+    <li><strong>Copy heads begin priming</strong> if a literal path appeared earlier (“pull exact substring later”).</li>
+  </ul>
+
+    <p>Representation shifts from plain English semantics toward <strong>API-ish affordances</strong>. This is where <strong>induction head</strong> circuits <a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a> become active — if the model has seen similar tool-call patterns earlier in context, those circuits retrieve the corresponding response patterns.</p>
+  <h3>Layers 31–50 — Reasoning integration and representational phase change</h3>
+
+  <ul>
+    <li>Mid-depth layers often perform <strong>global restructuring</strong>: mixing <strong>goal</strong>, <strong>constraints</strong>, and <strong>known arguments</strong>.</li>
+    <li>If training rewarded structured calls, circuits emerge that <strong>predict delimiter topology</strong>: opening brace or <code>&lt;tool&gt;</code>-like markers compete with continuing English (“the tool named…”).</li>
+  </ul>
+
+    <p>This is where the model's RLHF training <a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a> has the most visible effect: it shaped these mid-layer circuits to prefer tool calls over verbose natural language when tool use is appropriate. You can picture this as <strong>routing mass</strong> from “natural language continuation” channel into <strong>symbolic / structured</strong> channel.</p>
+  <h3>Layers 51–70 — Specifics: paths, keys, escaping</h3>
+
+  <ul>
+    <li><strong>Long-range heads</strong> scan for <strong><code>&quot;/home/…&quot;</code></strong>, <strong><code>&quot;README.md&quot;</code></strong>, or quoted filenames.</li>
+    <li><strong>Copy heads intensify</strong> attention on exact spans for <strong>argument fields</strong>.</li>
+    <li><strong>FFNs implement field fillers</strong>: once “Read” tool schema is implicit, later layers prepare <strong>key tokens</strong> (<code>path</code>, quotes, commas).</li>
+  </ul>
+
+    <p>If context lacked a path, these layers instead prepare <strong>placeholders</strong> or <strong>disambiguation questions</strong>—different basin of attraction.</p>
+  <h3>Layers 71–80 — Output geometry and convergence</h3>
+
+  <ul>
+    <li>Late layers <strong>do not invent policy from scratch</strong>; they <strong>shape logits</strong>.</li>
+    <li>Representations become <strong>aligned with unembedding directions</strong> for punctuation that begins structured payloads.</li>
+  </ul>
+
+    <p>Empirically, logits start favoring tokens that <strong>render valid frontiers</strong>: <strong><code>{</code></strong>, <code>&quot;</code>, newline indentations—depending on schema—over tokens like <strong>“the”</strong> or <strong>“a”</strong> which continue prose.</p>
+  <h3>Output head — logits and selection</h3>
+
+    <p>\(W_U \mathbf{h}\) assigns every vocabulary item a score. After softmax, mass concentrates on <strong>structured continuations</strong>.</p>
+    <p>Suppose <strong><code>{</code></strong> peaks—consistent with JSON objects or similar wrappers:</p>
+  <ul>
+    <li>That choice <strong>locks surface syntax</strong>; subsequent tokens reshape inside grammar constraints.</li>
+  </ul>
+
+    <p><strong>Selected token:</strong> <strong><code>{</code></strong> — the visible start of a machine-parseable tool call.</p>
+  <h3>What this walkthrough is really claiming</h3>
+
+    <p>Not that layer 37 “always does semantics”—rather that <strong>depth supplies iterative steps</strong> where <strong>attention progressively routes context</strong> and <strong>FFNs progressively warp features</strong> until the <strong>unembedding is easy</strong>. Training aligns that iterative dynamical system with <strong>Useful Assistant Behavior™</strong>, including tool formatting.</p>
+    <hr />
+</section>
+
+<section id="closing-orientation-for-rebuilders">
+  <h2>Closing orientation for rebuilders</h2>
+
+    <p>If you implement from scratch, your checklist mirrors this doc:</p>
+  <ol>
+    <li><strong>Embeddings + positions</strong> (RoPE wiring matters).</li>
+    <li><strong>Stack depth</strong> with <strong>Pre-LN residuals</strong>.</li>
+    <li><strong>Multi-head causal attention</strong> with correct masking and scaling.</li>
+    <li><strong>SwiGLU or classic FFN</strong> blocks matching parameter targets.</li>
+    <li><strong>Unembedding</strong> (+ optional weight tying).</li>
+    <li><strong>KV-cache</strong> path that shares code with training attention but skips recomputation.</li>
+  </ol>
+
+    <p>Understanding transformers mechanistically means accepting them as <strong>iterated attentive routing plus enormous nonlinear per-token updates</strong>—high-dimensional circuits carved by data, not a single interpretable loop.</p>
+    <p>For optimization dynamics (how weights become these circuits), see <strong>&lt;a href=&quot;training.html&quot;&gt;Training&lt;/a&gt;</strong>. For notation-heavy derivations and shapes, see <strong>&lt;a href=&quot;the-math.html&quot;&gt;The Math&lt;/a&gt;</strong>.</p>
+    <hr />
+</section>
+
+<section id="sources">
+  <h2>Sources</h2>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Paper / Resource</th>
+          <th>What it verifies here</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a href="https://arxiv.org/abs/1706.03762"><code>[VASWANI-2017]</code></a></td>
+          <td>"Attention Is All You Need"</td>
+          <td>Scaled dot-product attention, multi-head attention, FFN expand/contract, residual connections, softmax scaling, positional encoding</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2002.04745"><code>[PRE-LN-2020]</code></a></td>
+          <td>"On Layer Normalization in the Transformer Architecture"</td>
+          <td>Pre-norm vs post-norm placement, training stability</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2104.09864"><code>[ROPE-2021]</code></a></td>
+          <td>"RoFormer: Enhanced Transformer with Rotary Position Embedding"</td>
+          <td>RoPE formula, rotation matrix, relative position encoding, frequency basis</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a></td>
+          <td>"Llama 2: Open Foundation and Fine-Tuned Chat Models"</td>
+          <td>GQA, RMSNorm, SwiGLU adoption, model scales</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td>
+          <td>"The Llama 3 Herd of Models"</td>
+          <td>8B/70B/405B parameters, 80 layers, 8192 width, 128k vocabulary, 8 KV heads</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a></td>
+          <td>"Qwen2 Technical Report"</td>
+          <td>Qwen model family, GQA/SwiGLU/RoPE adoption</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a></td>
+          <td>"Mistral 7B"</td>
+          <td>Sliding window attention, model capabilities at 7B</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2209.11895"><code>[INDUCTION-2022]</code></a></td>
+          <td>"In-context Learning and Induction Heads" (Anthropic)</td>
+          <td>Head specialization, induction heads, in-context learning mechanism, residual stream analysis</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a></td>
+          <td>"Training language models to follow instructions with human feedback"</td>
+          <td>RLHF effects on model behavior, tool-use fine-tuning</td>
+        </tr>
+        <tr>
+          <td><a href="https://arxiv.org/abs/2309.06180"><code>[VLLM-2023]</code></a></td>
+          <td>"Efficient Memory Management for Large Language Model Serving with PagedAttention"</td>
+          <td>KV-cache management, PagedAttention</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+    <p>See <a href="../audit/sources.html">audit/SOURCES.md</a> for full citations, URLs, and additional references.</p>
+  <div class="references">
+    <h3>Further Reading</h3>
+    <ul>
+      <li><a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a> — Defines scaled dot-product attention, multi-head attention, FFN blocks, residuals, and positional encodings used throughout this architecture walkthrough.</li>
+      <li><a href="https://arxiv.org/abs/2209.11895">In-context Learning and Induction Heads</a> — Mechanistic account of head specialization and induction-style circuits referenced in the attention section.</li>
+      <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — RLHF / instruction-tuning context for tool-use and behavior shaping discussed in the FFN and walkthrough sections.</li>
+      <li><a href="https://arxiv.org/abs/2407.21783">The Llama 3 Herd of Models</a> — Primary scale table for layer counts, width, vocabulary, and GQA/KV-head figures cited in the scale and embedding discussions.</li>
+      <li><a href="https://arxiv.org/abs/2307.09288">Llama 2: Open Foundation and Fine-Tuned Chat Models</a> — Documents Pre-LN with RMSNorm, SwiGLU, and GQA as used in modern open-weight stacks.</li>
+      <li><a href="https://arxiv.org/abs/2002.04745">On Layer Normalization in the Transformer Architecture</a> — Explains why Pre-LN stabilizes deep transformer training.</li>
+      <li><a href="https://arxiv.org/abs/2104.09864">RoFormer: Enhanced Transformer with Rotary Position Embedding</a> — Source for RoPE geometry and relative-position behavior in attention.</li>
+      <li><a href="https://arxiv.org/abs/2407.10671">Qwen2 Technical Report</a> — Companion open-weight family cited alongside Llama and Mistral for architectural defaults.</li>
+      <li><a href="https://arxiv.org/abs/2310.06825">Mistral 7B</a> — Reference for sliding-window / efficient attention motivation in long-context regimes.</li>
+      <li><a href="https://arxiv.org/abs/2309.06180">Efficient Memory Management for Large Language Model Serving with PagedAttention</a> — KV-cache and serving-oriented memory layout (vLLM) referenced in the output-head section.</li>
+    </ul>
+  </div>
+</section>
+
+
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

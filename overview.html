@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Coding Assistant — Visual Overview</title>
+  <link rel="stylesheet" href="assets/shared.css" />
+  <style>
+    /* Override: overview sections have h2 at top, so no extra top margin */
+    h2 { margin: 0 0 1rem; }
+
+    /* Section 1 — loop */
+    .loop-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+      align-items: start;
+    }
+    @media (min-width: 900px) {
+      .loop-grid { grid-template-columns: 1.2fr 1fr; }
+    }
+    .loop-svg-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      overflow: hidden;
+    }
+    .loop-svg-wrap svg { width: 100%; height: auto; display: block; }
+    .loop-node {
+      cursor: pointer;
+      transition: transform 0.25s var(--ease-out), filter 0.25s;
+    }
+    .loop-node:hover { filter: brightness(1.15); }
+    .loop-node:active { transform: scale(0.98); transform-box: fill-box; transform-origin: center; }
+    .loop-arrow {
+      fill: none;
+      stroke: var(--text-muted);
+      stroke-width: 2;
+      stroke-dasharray: 8 6;
+      animation: dash-move 2s linear infinite;
+    }
+    @keyframes dash-move {
+      to { stroke-dashoffset: -28; }
+    }
+    .pulse-ring {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      opacity: 0.35;
+      transform-origin: center;
+      transform-box: fill-box;
+      animation: pulse-ring 2.4s ease-out infinite;
+    }
+    @keyframes pulse-ring {
+      0% { transform: scale(1); opacity: 0.45; }
+      100% { transform: scale(1.38); opacity: 0; }
+    }
+    .loop-detail {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem 1.25rem;
+      min-height: 180px;
+      transition: border-color 0.25s;
+    }
+    .loop-detail h3 { margin: 0 0 0.5rem; font-size: 1rem; color: var(--accent-local, var(--blue)); }
+    .loop-detail p { margin: 0; color: var(--text-muted); font-size: 0.92rem; }
+
+    /* Section 2 — transformer */
+    .xf-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+    }
+    @media (min-width: 880px) {
+      .xf-grid { grid-template-columns: minmax(0, 1fr) minmax(260px, 320px); }
+    }
+    .xf-stack {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.75rem;
+      position: relative;
+      max-height: 520px;
+      overflow-y: auto;
+    }
+    .xf-stack-layers {
+      position: relative;
+      z-index: 1;
+    }
+    .xf-stack-dot {
+      position: absolute;
+      left: 50%;
+      top: 96%;
+      width: 12px;
+      height: 12px;
+      margin-left: -6px;
+      margin-top: -6px;
+      border-radius: 50%;
+      background: var(--text);
+      box-shadow: 0 0 14px var(--blue);
+      z-index: 4;
+      pointer-events: none;
+      animation: xf-stack-dot-y 16s ease-in-out infinite;
+    }
+    @keyframes xf-stack-dot-y {
+      0% { top: 96%; opacity: 0.9; }
+      50% { top: 4%; opacity: 1; }
+      100% { top: 96%; opacity: 0.9; }
+    }
+    .xf-layer {
+      height: 5px;
+      margin-bottom: 2px;
+      border-radius: 2px;
+      cursor: help;
+      transition: transform 0.15s var(--ease-out), box-shadow 0.15s, opacity 0.15s;
+      position: relative;
+    }
+    .xf-layer:hover {
+      transform: scaleX(1.03);
+      box-shadow: 0 0 0 1px var(--border);
+      z-index: 2;
+    }
+    .xf-layer-zone1 { background: linear-gradient(90deg, #1f6feb55, var(--blue)); }
+    .xf-layer-zone2 { background: linear-gradient(90deg, #23863655, var(--green)); }
+    .xf-layer-zone3 { background: linear-gradient(90deg, #bb800955, var(--orange)); }
+    .xf-layer-zone4 { background: linear-gradient(90deg, #8957e555, #a371f7); }
+    .xf-layer-zone5 { background: linear-gradient(90deg, #f8514955, var(--red)); }
+    .xf-layer-tooltip {
+      position: absolute;
+      left: 110%;
+      top: 50%;
+      transform: translateY(-50%);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 0.35rem 0.5rem;
+      border-radius: 6px;
+      font-size: 0.7rem;
+      white-space: nowrap;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.15s;
+      z-index: 5;
+    }
+    .xf-layer:hover .xf-layer-tooltip,
+    .xf-layer:focus .xf-layer-tooltip { opacity: 1; }
+    .xf-layer:focus { outline: 1px solid var(--blue); outline-offset: 1px; }
+    .xf-meta {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+    .attention-panel {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+    }
+    .attention-panel h3 { margin: 0 0 0.5rem; font-size: 0.95rem; }
+    .attention-panel ul { margin: 0; padding-left: 1.2rem; color: var(--text-muted); font-size: 0.88rem; }
+
+    /* Section 3 — context bar */
+    .ctx-controls {
+      display: grid;
+      gap: 1rem;
+      margin-bottom: 1rem;
+    }
+    .ctx-slider-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1rem;
+    }
+    .ctx-slider-row label { font-weight: 600; font-size: 0.9rem; }
+    .ctx-slider {
+      flex: 1;
+      min-width: 200px;
+      accent-color: var(--blue);
+    }
+    .ctx-bar-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+      overflow: hidden;
+    }
+    .ctx-bar {
+      display: flex;
+      height: 44px;
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      transition: opacity 0.35s;
+    }
+    .ctx-seg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.65rem;
+      font-weight: 600;
+      color: var(--bg);
+      transition: flex-grow 0.45s var(--ease-out), flex-shrink 0.45s var(--ease-out), opacity 0.35s, filter 0.35s;
+      min-width: 0;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .ctx-seg span { padding: 0 4px; text-overflow: ellipsis; overflow: hidden; }
+    .ctx-sys { background: var(--blue); }
+    .ctx-hist { background: var(--green); }
+    .ctx-tool { background: var(--orange); }
+    .ctx-msg { background: var(--red); }
+    .ctx-seg.evicted {
+      opacity: 0.15;
+      filter: grayscale(1);
+      text-decoration: line-through;
+    }
+    .ctx-legend {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+    .ctx-callouts {
+      display: grid;
+      gap: 0.75rem;
+      margin-top: 1rem;
+    }
+    /* Section 4 — tool flow */
+    .tool-flow-header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      align-items: flex-end;
+      margin-bottom: 1rem;
+    }
+    .tool-flow-header label { font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 0.25rem; }
+    select.tool-select {
+      background: var(--bg-elevated);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.75rem;
+      font-size: 0.9rem;
+      min-width: 160px;
+    }
+    .flow-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+    button.btn {
+      background: var(--blue);
+      color: var(--bg);
+      border: none;
+      border-radius: 8px;
+      padding: 0.45rem 1rem;
+      font-weight: 600;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: filter 0.15s, transform 0.1s;
+    }
+    button.btn:hover { filter: brightness(1.08); }
+    button.btn:active { transform: scale(0.98); }
+    button.btn-secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .flow-steps {
+      display: grid;
+      gap: 0.75rem;
+    }
+    .flow-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      opacity: 0.35;
+      transform: translateY(10px);
+      transition: opacity 0.45s var(--ease-out), transform 0.45s var(--ease-out), border-color 0.25s;
+    }
+    .flow-card.active {
+      opacity: 1;
+      transform: translateY(0);
+      border-color: var(--blue);
+    }
+    .flow-card summary {
+      cursor: pointer;
+      padding: 0.85rem 1rem;
+      font-weight: 600;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .flow-card summary::-webkit-details-marker { display: none; }
+    .flow-card .badge {
+      font-size: 0.7rem;
+      padding: 0.15rem 0.45rem;
+      border-radius: 999px;
+      background: var(--border);
+      color: var(--text-muted);
+    }
+    .flow-card .body { padding: 0 1rem 1rem; font-size: 0.88rem; color: var(--text-muted); }
+    .typing {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.65rem;
+      min-height: 3.5rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .json-highlight {
+      color: var(--orange);
+    }
+    .json-key { color: var(--blue); }
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 2px solid var(--border);
+      border-top-color: var(--green);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 0.5rem;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Section 5 — decision tree */
+    .tree-wrap {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      overflow-x: auto;
+    }
+    .tree-node {
+      margin-left: 1rem;
+      border-left: 2px solid var(--border);
+      padding-left: 1rem;
+      padding-bottom: 0.75rem;
+    }
+    .tree-node.root { margin-left: 0; border-left: none; padding-left: 0; }
+    .tree-choice {
+      margin: 0.35rem 0;
+    }
+    .tree-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 0.4rem 0.75rem;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+      margin-right: 0.35rem;
+      margin-bottom: 0.35rem;
+    }
+    .tree-btn:hover { border-color: var(--blue); background: var(--bg-elevated); }
+    .tree-btn.selected { border-color: var(--green); background: rgba(63, 185, 80, 0.12); }
+    .tree-leaf {
+      display: inline-block;
+      margin-top: 0.35rem;
+      padding: 0.45rem 0.75rem;
+      border-radius: 8px;
+      background: rgba(88, 166, 255, 0.12);
+      border: 1px solid rgba(88, 166, 255, 0.35);
+      font-size: 0.85rem;
+    }
+    .tree-leaf a { font-weight: 600; }
+
+    /* Section 6 — simulator */
+    .sim-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1rem;
+    }
+    @media (min-width: 768px) {
+      .sim-grid { grid-template-columns: 1fr 280px; }
+    }
+    .sim-area textarea {
+      width: 100%;
+      min-height: 160px;
+      background: var(--bg-elevated);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 0.85rem;
+      font-family: ui-monospace, monospace;
+      font-size: 0.85rem;
+      resize: vertical;
+    }
+    .sim-stats {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+    .sim-meter-wrap {
+      height: 12px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .sim-meter {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      transition: width 0.35s var(--ease-out), background 0.35s;
+      background: var(--green);
+    }
+    .sim-meter.warn { background: var(--orange); }
+    .sim-meter.danger { background: var(--red); }
+    .sim-warning {
+      font-size: 0.82rem;
+      color: var(--orange);
+      display: none;
+    }
+    .sim-warning.show { display: block; }
+    .token-count { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 1.1rem; }
+    .sim-buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+    .sim-buttons .btn { font-size: 0.8rem; padding: 0.35rem 0.65rem; }
+    .sim-buttons .btn-danger { background: var(--red); color: #fff; }
+  </style>
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="index.html">Home</a>
+      <a href="process.html">Behavioral Spec</a>
+      <a href="docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="docs/context-window.html">Context Window</a>
+      <a href="docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="docs/replication-guide.html">Replication Guide</a>
+      <a href="model-internals/transformer-architecture.html">Transformer</a>
+      <a href="model-internals/training.html">Training</a>
+      <a href="model-internals/the-math.html">The Math</a>
+      <a href="orchestrator/architecture.html">Orchestrator</a>
+      <a href="orchestrator/evaluation.html">Evaluation</a>
+      <a href="orchestrator/implementation.html">Implementation</a>
+      <a href="audit/claims.html">Claims</a>
+      <a href="audit/sources.html">Sources</a>
+    </div>
+  </nav>
+
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#intro">Intro</a>
+      <a href="#big-picture">Big Picture</a>
+      <a href="#transformer">Transformer</a>
+      <a href="#context-bar">Context Bar</a>
+      <a href="#tool-flow">Tool Flow</a>
+      <a href="#decision-tree">Decision Tree</a>
+      <a href="#simulator">Simulator</a>
+    </div>
+  </div>
+
+  <main>
+    <section id="intro">
+      <h1>AI Coding Assistant System</h1>
+      <p class="lead">
+        This page is a scroll-driven walkthrough of how an agent loop, transformer internals, context budgeting,
+        tool calls, and behavioral forks fit together. All interactions run locally in your browser—no external scripts.
+      </p>
+    </section>
+
+    <!-- Section 1 -->
+    <section id="big-picture">
+      <h2>1. The Big Picture — Generate · Act · Observe</h2>
+      <p class="lead">
+        The assistant repeatedly generates text (sometimes including tool calls), executes tools or accepts user input, then observes the new state before the next generation step.
+      </p>
+      <div class="loop-grid">
+        <div class="loop-svg-wrap">
+          <svg viewBox="0 0 420 320" xmlns="http://www.w3.org/2000/svg" aria-label="Generate Act Observe cycle">
+            <defs>
+              <marker id="arrowHead" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+                <path d="M0,0 L8,4 L0,8 Z" fill="#8b949e" />
+              </marker>
+            </defs>
+            <!-- Cycle arrows -->
+            <path class="loop-arrow" d="M 210 48 C 320 48, 380 120, 380 160 C 380 220, 320 275, 210 275" marker-end="url(#arrowHead)" />
+            <path class="loop-arrow" d="M 210 275 C 100 275, 40 220, 40 160 C 40 100, 100 48, 210 48" marker-end="url(#arrowHead)" />
+            <path class="loop-arrow" d="M 210 265 L 210 108" marker-end="url(#arrowHead)" style="animation-delay:-0.6s" />
+
+            <!-- Generate -->
+            <g class="loop-node" data-loop="generate" transform="translate(130,20)" style="color:#58a6ff" tabindex="0" role="button" aria-label="Generate phase — click for details">
+              <circle class="pulse-ring" cx="80" cy="40" r="58" />
+              <rect x="10" y="5" width="140" height="70" rx="14" fill="#1f6feb33" stroke="#58a6ff" stroke-width="2" />
+              <text x="80" y="38" text-anchor="middle" fill="#e6edf3" font-size="14" font-weight="700">Generate</text>
+              <text x="80" y="56" text-anchor="middle" fill="#8b949e" font-size="11">Model output</text>
+            </g>
+
+            <!-- Act -->
+            <g class="loop-node" data-loop="act" transform="translate(250,200)" style="color:#3fb950" tabindex="0" role="button" aria-label="Act phase — click for details">
+              <circle class="pulse-ring" cx="55" cy="45" r="52" style="animation-delay:-0.8s" />
+              <rect x="5" y="10" width="110" height="70" rx="14" fill="#23863633" stroke="#3fb950" stroke-width="2" />
+              <text x="60" y="42" text-anchor="middle" fill="#e6edf3" font-size="14" font-weight="700">Act</text>
+              <text x="60" y="60" text-anchor="middle" fill="#8b949e" font-size="11">Tools / env</text>
+            </g>
+
+            <!-- Observe -->
+            <g class="loop-node" data-loop="observe" transform="translate(20,200)" style="color:#d29922" tabindex="0" role="button" aria-label="Observe phase — click for details">
+              <circle class="pulse-ring" cx="55" cy="45" r="52" style="animation-delay:-1.6s" />
+              <rect x="5" y="10" width="110" height="70" rx="14" fill="#bb800933" stroke="#d29922" stroke-width="2" />
+              <text x="60" y="42" text-anchor="middle" fill="#e6edf3" font-size="14" font-weight="700">Observe</text>
+              <text x="60" y="60" text-anchor="middle" fill="#8b949e" font-size="11">User + results</text>
+            </g>
+          </svg>
+        </div>
+        <div class="loop-detail" id="loop-detail" style="--accent-local:#58a6ff">
+          <h3 id="loop-detail-title">Generate</h3>
+          <p id="loop-detail-body">
+            The model samples tokens conditioned on the context window—natural language, structured tool syntax, or both. Each completion may end with a tool call block that triggers execution.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2 -->
+    <section id="transformer">
+      <h2>2. Inside the Transformer</h2>
+      <p class="lead">
+        Depth is a coarse analogy: early layers tend to track local patterns; deeper layers integrate wider context and task-specific behavior. Hover a layer band to see the coarse zoning used for this visualization.
+      </p>
+      <div class="xf-grid">
+        <div>
+          <p class="xf-meta"><strong>80 layers</strong> (schematic). Dot travels bottom → top along the stack.</p>
+          <div class="xf-stack" role="presentation">
+            <span class="xf-stack-dot" aria-hidden="true"></span>
+            <div class="xf-stack-layers" id="xf-stack-layers" role="list"></div>
+          </div>
+        </div>
+        <div class="attention-panel">
+          <h3>Attention patterns (conceptual)</h3>
+          <ul>
+            <li><strong>Lower layers:</strong> Focus on token identities, punctuation, and shallow syntax—building blocks for structure.</li>
+            <li><strong>Mid layers:</strong> Longer-range dependencies—clause scope, references, and semantic roles.</li>
+            <li><strong>Upper layers:</strong> Task-conditioned routing—what to say next, what tools are relevant, safety constraints.</li>
+          </ul>
+          <p class="xf-meta" style="margin-top:0.75rem;">
+            Real models mix these roles; this panel summarizes behaviors often discussed in interpretability literature.
+            See <a href="model-internals/transformer-architecture.html">transformer architecture</a> for depth.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3 -->
+    <section id="context-bar">
+      <h2>3. The Context Window</h2>
+      <p class="lead">
+            Drag the slider to change the total budget. Fixed slices (system prompt, message stub) compete with variable history and tool payloads—when space runs out, older material is typically dropped first.
+      </p>
+      <div class="ctx-controls">
+        <div class="ctx-slider-row">
+          <label for="ctx-slider">Window size</label>
+          <input type="range" id="ctx-slider" class="ctx-slider" min="0" max="3" step="1" value="1" aria-valuetext="8192 tokens" />
+          <span id="ctx-slider-label" style="font-weight:600;min-width:7rem;">8k tokens</span>
+        </div>
+      </div>
+      <div class="ctx-bar-wrap">
+        <div class="ctx-bar" id="ctx-bar" role="img" aria-label="Context composition"></div>
+        <div class="ctx-legend">
+          <span><span style="color:var(--blue)">■</span> System (~5k)</span>
+          <span><span style="color:var(--green)">■</span> Conversation</span>
+          <span><span style="color:var(--orange)">■</span> Tool results</span>
+          <span><span style="color:var(--red)">■</span> Current message</span>
+        </div>
+      </div>
+      <div class="ctx-callouts" id="ctx-callouts" aria-live="polite"></div>
+    </section>
+
+    <!-- Section 4 -->
+    <section id="tool-flow">
+      <h2>4. Tool Call Flow</h2>
+      <p class="lead">
+        Pick a tool archetype and run the scripted sequence: message arrival, streaming tokens, structured call detection, execution, result injection, and continuation.
+      </p>
+      <div class="tool-flow-header">
+        <div>
+          <label for="tool-select">Example tool</label>
+          <select id="tool-select" class="tool-select" aria-label="Select tool example"></select>
+        </div>
+        <div class="flow-actions">
+          <button type="button" class="btn" id="run-flow">Run sequence</button>
+          <button type="button" class="btn btn-secondary" id="reset-flow">Reset</button>
+        </div>
+      </div>
+      <div class="flow-steps" id="flow-steps"></div>
+    </section>
+
+    <!-- Section 5 -->
+    <section id="decision-tree">
+      <h2>5. Decision Tree Explorer</h2>
+      <p class="lead">
+        A simplified fork graph inspired by <a href="process.html">the behavioral spec</a>. Click Yes / No at each gate to highlight a path; leaves link back into the markdown corpus.
+      </p>
+      <div class="tree-wrap" id="tree-root"></div>
+    </section>
+
+    <!-- Section 6 -->
+    <section id="simulator">
+      <h2>6. Context Window Simulator</h2>
+      <p class="lead">
+        Approximate tokens as <code>characters ÷ 4</code>. Add synthetic tool blobs to see how fast the bar saturates—mirroring real sessions where logs and search hits balloon context.
+      </p>
+      <div class="sim-grid">
+        <div class="sim-area">
+          <label for="sim-prompt" class="xf-meta" style="display:block;margin-bottom:0.35rem;">Prompt</label>
+          <textarea id="sim-prompt" placeholder="Type or paste text…"></textarea>
+        </div>
+        <div class="sim-stats">
+          <div>
+            <div class="xf-meta">Approx. tokens</div>
+            <div class="token-count" id="sim-tokens">0</div>
+          </div>
+          <div>
+            <div class="xf-meta">Budget</div>
+            <div style="font-weight:600" id="sim-budget-label">32,768</div>
+          </div>
+          <div class="sim-meter-wrap" aria-hidden="true"><div class="sim-meter" id="sim-meter"></div></div>
+          <p class="sim-warning" id="sim-warning">Approaching context limit—consider summarizing or trimming tool output.</p>
+          <div class="sim-buttons">
+            <button type="button" class="btn" data-add="500">+500 tool tokens</button>
+            <button type="button" class="btn" data-add="1000">+1000</button>
+            <button type="button" class="btn" data-add="2000">+2000</button>
+            <button type="button" class="btn btn-secondary" id="sim-budget-cycle">Budget: 32k → 128k</button>
+            <button type="button" class="btn btn-danger" id="sim-reset">Reset</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Standalone overview · paths relative to repo root · <a href="index.html">Home</a>
+  </footer>
+
+  <script src="assets/shared.js"></script>
+  <script>
+    (function () {
+      /* Section 1 — loop clicks */
+      var loopCopy = {
+        generate: {
+          title: 'Generate',
+          color: '#58a6ff',
+          body: 'The transformer produces the next tokens autoregressively. Tool-capable models emit both natural language and structured call payloads when the policy and context warrant it.'
+        },
+        act: {
+          title: 'Act / Tool execution',
+          color: '#3fb950',
+          body: 'When a tool call parses cleanly, the runtime invokes the handler (read file, shell, search, etc.). Side effects update disk, network, or IDE state outside the model.'
+        },
+        observe: {
+          title: 'Observe / User',
+          color: '#d29922',
+          body: 'Tool stdout, file contents, linter diagnostics, and new user messages are serialized back into context. The loop closes when this observation becomes part of the next forward pass.'
+        }
+      };
+      var detail = document.getElementById('loop-detail');
+      var dTitle = document.getElementById('loop-detail-title');
+      var dBody = document.getElementById('loop-detail-body');
+      document.querySelectorAll('.loop-node[data-loop]').forEach(function (node) {
+        function activate() {
+          var key = node.getAttribute('data-loop');
+          var L = loopCopy[key];
+          if (!L) return;
+          dTitle.textContent = L.title;
+          dBody.textContent = L.body;
+          detail.style.setProperty('--accent-local', L.color);
+        }
+        node.addEventListener('click', activate);
+        node.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(); }
+        });
+      });
+
+      /* Section 2 — build layers */
+      var stack = document.getElementById('xf-stack-layers');
+      function zoneFor(i) {
+        if (i <= 10) return { c: 'xf-layer-zone1', tip: 'Layers 1–10 · Syntax processing' };
+        if (i <= 30) return { c: 'xf-layer-zone2', tip: 'Layers 11–30 · Semantic processing' };
+        if (i <= 50) return { c: 'xf-layer-zone3', tip: 'Layers 31–50 · Reasoning integration' };
+        if (i <= 70) return { c: 'xf-layer-zone4', tip: 'Layers 51–70 · Specifics & grounding' };
+        return { c: 'xf-layer-zone5', tip: 'Layers 71–80 · Output preparation' };
+      }
+      for (var li = 1; li <= 80; li++) {
+        var z = zoneFor(li);
+        var div = document.createElement('div');
+        div.className = 'xf-layer ' + z.c;
+        div.setAttribute('role', 'listitem');
+        div.setAttribute('tabindex', '0');
+        div.setAttribute('title', 'Layer ' + li + ' — ' + z.tip.split(' · ')[1]);
+        var tt = document.createElement('span');
+        tt.className = 'xf-layer-tooltip';
+        tt.textContent = 'L' + li + ' — ' + z.tip;
+        div.appendChild(tt);
+        stack.appendChild(div);
+      }
+
+      /* Section 3 — context bar */
+      var sizes = [4096, 8192, 32768, 131072];
+      var labels = ['4k tokens', '8k tokens', '32k tokens', '128k tokens'];
+      var slider = document.getElementById('ctx-slider');
+      var sliderLbl = document.getElementById('ctx-slider-label');
+      var ctxBar = document.getElementById('ctx-bar');
+      var callouts = document.getElementById('ctx-callouts');
+
+      function renderCtx() {
+        var idx = parseInt(slider.value, 10);
+        var limit = sizes[idx];
+        slider.setAttribute('aria-valuetext', labels[idx]);
+        sliderLbl.textContent = labels[idx];
+
+        var sysWant = 5000;
+        var histWant = 9500;
+        var toolsWant = 6500;
+        var msgWant = 280;
+        var demand = sysWant + histWant + toolsWant + msgWant;
+        var eviction = limit < demand;
+        var scale = demand > 0 ? Math.min(1, limit / demand) : 1;
+        var sysTok = sysWant * scale;
+        var histTok = histWant * scale;
+        var toolsTok = toolsWant * scale;
+        var msgTok = msgWant * scale;
+
+        function flexShare(tok) {
+          var denom = limit >= demand ? demand : limit;
+          return Math.max(0.05, (tok / denom) * 100);
+        }
+
+        ctxBar.innerHTML = '';
+        function seg(cls, tok, label, ev) {
+          var el = document.createElement('div');
+          el.className = 'ctx-seg ' + cls + (ev ? ' evicted' : '');
+          el.style.flexGrow = flexShare(tok);
+          el.style.flexBasis = '0';
+          var inner = document.createElement('span');
+          inner.textContent = label + ' · ~' + Math.round(tok).toLocaleString() + ' tok';
+          el.appendChild(inner);
+          ctxBar.appendChild(el);
+        }
+
+        seg('ctx-sys', sysTok, 'System', false);
+        seg('ctx-hist', histTok, 'History', eviction);
+        seg('ctx-tool', toolsTok, 'Tools', eviction);
+        seg('ctx-msg', msgTok, 'Message', false);
+
+        callouts.innerHTML = '';
+        function co(accent, html) {
+          var d = document.createElement('div');
+          d.className = 'callout';
+          d.style.setProperty('--accent-c', accent);
+          d.innerHTML = html;
+          callouts.appendChild(d);
+        }
+
+        if (limit <= 4096) {
+          co('#f85149', '<strong>Tight 4k budget:</strong> long tool traces and prior turns get truncated aggressively. System prompt dominates—little room for exploratory reads.');
+        } else if (limit <= 8192) {
+          co('#d29922', '<strong>8k:</strong> workable for focused tasks; large file reads or verbose CI logs may evict earlier conversation detail.');
+        } else if (limit <= 32768) {
+          co('#58a6ff', '<strong>32k:</strong> comfortable multi-file reasoning; still monitor redundant grep output.');
+        } else {
+          co('#3fb950', '<strong>128k:</strong> rare eviction in typical IDE loops—but attention dilution and latency still matter. Prefer curated excerpts.');
+        }
+
+        if (eviction) {
+          co('#f85149', '<strong>Eviction visual:</strong> faded segments indicate material that would be dropped or summarized first (usually oldest turns and bulky tool payloads).');
+        }
+      }
+      slider.addEventListener('input', renderCtx);
+      renderCtx();
+
+      /* Section 4 — tool flows */
+      var toolsCatalog = [
+        {
+          id: 'read',
+          name: 'Read',
+          user: 'Summarize src/auth/login.ts',
+          stream: "I'll inspect the login module for structure and edge cases…",
+          json: '{ "tool": "Read", "path": "src/auth/login.ts" }',
+          exec: 'Reading file from workspace…',
+          result: 'export function login(u: string, p: string) {\n  // JWT issuance … 42 lines …\n}'
+        },
+        {
+          id: 'write',
+          name: 'Write',
+          user: 'Add overview.html with dark theme',
+          stream: 'Creating the standalone page at repo root…',
+          json: '{ "tool": "Write", "path": "overview.html", "contents": "<!DOCTYPE html>…" }',
+          exec: 'Writing 824 lines to disk…',
+          result: 'Wrote overview.html (UTF-8).'
+        },
+        {
+          id: 'shell',
+          name: 'Shell',
+          user: 'Run tests and show failures',
+          stream: 'Executing the test runner non-interactively…',
+          json: '{ "tool": "Shell", "command": "npm test -- --ci" }',
+          exec: 'npm test — streaming stderr…',
+          result: 'FAIL src/format.test.ts · Expected LF, received CRLF · 3 suites failed.'
+        },
+        {
+          id: 'grep',
+          name: 'Grep',
+          user: 'Find all TODO markers',
+          stream: 'Searching the workspace with a bounded pattern…',
+          json: '{ "tool": "Grep", "pattern": "TODO|FIXME", "glob": "*.{ts,tsx,md}" }',
+          exec: 'Ripgrep scanning…',
+          result: 'src/a.ts:12 TODO refactor\n docs/plan.md:4 FIXME clarify budgets'
+        },
+        {
+          id: 'semantic',
+          name: 'SemanticSearch',
+          user: 'Where is billing handled?',
+          stream: 'Launching semantic retrieval over indexed chunks…',
+          json: '{ "tool": "SemanticSearch", "query": "Stripe webhook invoice reconciliation" }',
+          exec: 'Embedding query · retrieving top-k…',
+          result: '[chunk] services/billing/stripe.ts — handleWebhook()\n[chunk] docs/billing.md § retries'
+        }
+      ];
+
+      var sel = document.getElementById('tool-select');
+      toolsCatalog.forEach(function (t) {
+        var o = document.createElement('option');
+        o.value = t.id;
+        o.textContent = t.name;
+        sel.appendChild(o);
+      });
+
+      var flowHost = document.getElementById('flow-steps');
+      var flowTimers = [];
+
+      function clearFlowTimers() {
+        flowTimers.forEach(clearTimeout);
+        flowTimers = [];
+      }
+
+      function esc(s) {
+        return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+      }
+
+      function buildFlowCards(tool) {
+        flowHost.innerHTML = '';
+        var steps = [
+          { title: '1 · User message arrives', badge: 'ingress', html: '<p><strong>User:</strong> ' + esc(tool.user) + '</p>' },
+          { title: '2 · Model generates tokens', badge: 'decode', html: '<div class="typing" data-type-target></div>' },
+          { title: '3 · Tool call detected', badge: 'parse', html: '<div class="typing json-highlight">' +
+              '<span class="json-key">payload</span>: ' + esc(tool.json) + '</div>' },
+          { title: '4 · Tool executes', badge: 'runtime', html: '<p><span class="spinner" aria-hidden="true"></span>' + esc(tool.exec) + '</p>' },
+          { title: '5 · Result injected', badge: 'context', html: '<div class="typing">' + esc(tool.result) + '</div>' },
+          { title: '6 · Model continues', badge: 'resume', html: '<div class="typing" data-type-resume></div>' }
+        ];
+        steps.forEach(function (st, i) {
+          var det = document.createElement('details');
+          det.className = 'flow-card';
+          det.dataset.step = String(i);
+          var sum = document.createElement('summary');
+          sum.innerHTML = esc(st.title) + '<span class="badge">' + esc(st.badge) + '</span>';
+          var body = document.createElement('div');
+          body.className = 'body';
+          body.innerHTML = st.html;
+          det.appendChild(sum);
+          det.appendChild(body);
+          flowHost.appendChild(det);
+        });
+      }
+
+      function typeInto(el, text, done) {
+        el.textContent = '';
+        var i = 0;
+        function tick() {
+          if (i <= text.length) {
+            el.textContent = text.slice(0, i);
+            i += Math.max(1, Math.floor(text.length / 28));
+            flowTimers.push(setTimeout(tick, 28));
+          } else if (done) done();
+        }
+        tick();
+      }
+
+      function activateStep(i) {
+        var cards = flowHost.querySelectorAll('.flow-card');
+        cards.forEach(function (c, j) {
+          c.classList.toggle('active', j === i);
+          if (j === i) c.open = true;
+        });
+      }
+
+      function runFlowSequence() {
+        clearFlowTimers();
+        var id = sel.value;
+        var tool = toolsCatalog.find(function (x) { return x.id === id; }) || toolsCatalog[0];
+        buildFlowCards(tool);
+        activateStep(0);
+        flowTimers.push(setTimeout(function () {
+          activateStep(1);
+          var tEl = flowHost.querySelector('[data-type-target]');
+          typeInto(tEl, tool.stream, function () {
+            flowTimers.push(setTimeout(function () {
+              activateStep(2);
+              flowTimers.push(setTimeout(function () {
+                activateStep(3);
+                flowTimers.push(setTimeout(function () {
+                  activateStep(4);
+                  flowTimers.push(setTimeout(function () {
+                    activateStep(5);
+                    var rEl = flowHost.querySelector('[data-type-resume]');
+                    typeInto(rEl, 'Factoring tool output into the answer… concise summary next.', function () {});
+                  }, 650));
+                }, 900));
+              }, 500));
+            }, 400));
+          });
+        }, 400));
+      }
+
+      document.getElementById('run-flow').addEventListener('click', runFlowSequence);
+      document.getElementById('reset-flow').addEventListener('click', function () {
+        clearFlowTimers();
+        var id = sel.value;
+        var tool = toolsCatalog.find(function (x) { return x.id === id; }) || toolsCatalog[0];
+        buildFlowCards(tool);
+        flowHost.querySelectorAll('.flow-card').forEach(function (c) {
+          c.classList.remove('active');
+          c.open = false;
+        });
+      });
+      sel.addEventListener('change', function () {
+        clearFlowTimers();
+        var tool = toolsCatalog.find(function (x) { return x.id === sel.value; }) || toolsCatalog[0];
+        buildFlowCards(tool);
+      });
+      buildFlowCards(toolsCatalog[0]);
+
+      /* Section 5 — decision tree */
+      var treeData = {
+        text: 'Message arrives',
+        children: [
+          {
+            q: 'Is it a question?',
+            yes: { text: 'Explore mode — read, explain, cite code', leaf: true, href: 'docs/ai-mechanics.html', linkText: 'AI Mechanics · exploration' },
+            no: {
+              text: 'Continue classification',
+              children: [
+                {
+                  q: 'Is it an action request?',
+                  yes: { text: 'Plan and execute — tools + patches', leaf: true, href: 'process.html', linkText: 'Behavioral Spec · gates & planning' },
+                  no: {
+                    text: 'Continue',
+                    children: [
+                      {
+                        q: 'Is context sufficient?',
+                        yes: { text: 'Proceed with response', leaf: true, href: 'docs/ai-mechanics.html', linkText: 'AI Mechanics · generation' },
+                        no: { text: 'Gather more context', leaf: true, href: 'docs/context-window.html', linkText: 'Context window · budgeting' }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      };
+
+      var treeRoot = document.getElementById('tree-root');
+      function renderTree(node, container, depth) {
+        var wrap = document.createElement('div');
+        wrap.className = 'tree-node' + (depth === 0 ? ' root' : '');
+        var head = document.createElement('div');
+        head.style.fontWeight = '600';
+        head.style.marginBottom = '0.35rem';
+        head.textContent = node.text;
+        wrap.appendChild(head);
+
+        if (node.leaf && node.href) {
+          var leaf = document.createElement('div');
+          leaf.className = 'tree-leaf';
+          var a = document.createElement('a');
+          a.href = node.href;
+          a.textContent = node.linkText || 'Read more';
+          leaf.appendChild(a);
+          wrap.appendChild(leaf);
+          container.appendChild(wrap);
+          return;
+        }
+
+        (node.children || []).forEach(function (branch) {
+          var qc = document.createElement('div');
+          qc.className = 'tree-choice';
+          var ql = document.createElement('div');
+          ql.style.fontSize = '0.82rem';
+          ql.style.color = 'var(--text-muted)';
+          ql.style.marginBottom = '0.35rem';
+          ql.textContent = branch.q;
+          qc.appendChild(ql);
+
+          function branchUI(side, sub) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'tree-btn';
+            b.textContent = (side === 'yes' ? 'Yes → ' : 'No → ') + (sub.text || '');
+            b.addEventListener('click', function () {
+              qc.querySelectorAll('.tree-btn').forEach(function (x) { x.classList.remove('selected'); });
+              b.classList.add('selected');
+              var next = qc.querySelector('.tree-next');
+              next.innerHTML = '';
+              renderTree(sub, next, depth + 1);
+            });
+            qc.appendChild(b);
+          }
+
+          branchUI('yes', branch.yes);
+          branchUI('no', branch.no);
+
+          var next = document.createElement('div');
+          next.className = 'tree-next';
+          qc.appendChild(next);
+          wrap.appendChild(qc);
+        });
+
+        container.appendChild(wrap);
+      }
+      renderTree(treeData, treeRoot, 0);
+
+      /* Section 6 — simulator */
+      var simPrompt = document.getElementById('sim-prompt');
+      var simTokensEl = document.getElementById('sim-tokens');
+      var simMeter = document.getElementById('sim-meter');
+      var simWarn = document.getElementById('sim-warning');
+      var simBudgetLbl = document.getElementById('sim-budget-label');
+      var extraToolTok = 0;
+      var budgets = [32768, 131072];
+      var bi = 0;
+
+      function approxTokens(str) {
+        return Math.ceil((str || '').length / 4);
+      }
+
+      function renderSim() {
+        var budget = budgets[bi];
+        var base = approxTokens(simPrompt.value);
+        var total = base + extraToolTok;
+        simTokensEl.textContent = total.toLocaleString();
+        simBudgetLbl.textContent = budget.toLocaleString();
+        var ratio = Math.min(1, total / budget);
+        simMeter.style.width = (ratio * 100).toFixed(1) + '%';
+        simMeter.classList.remove('warn', 'danger');
+        if (ratio >= 0.92) simMeter.classList.add('danger');
+        else if (ratio >= 0.75) simMeter.classList.add('warn');
+        simWarn.classList.toggle('show', ratio >= 0.85);
+      }
+
+      simPrompt.addEventListener('input', renderSim);
+      document.querySelectorAll('.sim-buttons .btn[data-add]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          extraToolTok += parseInt(btn.getAttribute('data-add'), 10);
+          renderSim();
+        });
+      });
+      document.getElementById('sim-reset').addEventListener('click', function () {
+        simPrompt.value = '';
+        extraToolTok = 0;
+        bi = 0;
+        renderSim();
+      });
+      document.getElementById('sim-budget-cycle').addEventListener('click', function () {
+        bi = (bi + 1) % budgets.length;
+        var cur = budgets[bi] >= 131072 ? '128k' : '32k';
+        var nxt = budgets[(bi + 1) % budgets.length] >= 131072 ? '128k' : '32k';
+        this.textContent = 'Budget: ' + cur + ' \u2192 ' + nxt;
+        renderSim();
+      });
+      renderSim();
+    })();
+  </script>
+</body>
+</html>

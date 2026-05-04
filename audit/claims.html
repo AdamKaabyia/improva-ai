@@ -1,0 +1,2435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Claims Registry — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="claims.html" class="active">Claims</a>
+      <a href="sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#how-to-read-this-file">How to Read This File</a>
+      <a href="#1-architecture-55-claims">1. Architecture (~55 claims)</a>
+      <a href="#2-memory-and-compute-45-claims">2. Memory and Compute (~45 claims)</a>
+      <a href="#3-training-50-claims">3. Training (~50 claims)</a>
+      <a href="#4-mathematical-formulas-60-claims">4. Mathematical Formulas (~60 claims)</a>
+      <a href="#5-performance-and-quality-40-claims">5. Performance and Quality (~40 claims)</a>
+      <a href="#6-behavioral-and-empirical-50-claims">6. Behavioral and Empirical (~50 claims)</a>
+      <a href="#7-design-choices-55-claims">7. Design Choices (~55 claims)</a>
+      <a href="#unverifiable-claims">Unverifiable Claims</a>
+      <a href="#maintaining-this-registry">Maintaining This Registry</a>
+    </div>
+  </div>
+  <main class="prose">
+<h1>Claims Registry</h1>
+<p>Every verifiable claim in this documentation suite — cataloged, classified, and linked to verification sources.</p>
+<section id="how-to-read-this-file">
+<h2>How to Read This File</h2>
+<p><strong>ID format:</strong> <code>CATEGORY-NUMBER</code> (e.g., <code>ARCH-01</code>, <code>MEM-12</code>, <code>MATH-03</code>)</p>
+<p><strong>Type codes:</strong></p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FACT</code></td>
+<td>Mathematical identity, definition, or structural property true by construction</td>
+</tr>
+<tr>
+<td><code>EMPIRICAL</code></td>
+<td>Observed behavior from papers or benchmarks, with citation</td>
+</tr>
+<tr>
+<td><code>APPROX</code></td>
+<td>Order-of-magnitude estimate, rule of thumb, &quot;roughly&quot;/&quot;typically&quot; qualifier</td>
+</tr>
+<tr>
+<td><code>DESIGN</code></td>
+<td>Engineering choice made for this system, not a law of nature</td>
+</tr>
+<tr>
+<td><code>DERIVED</code></td>
+<td>Follows logically from other claims (parent claims cited)</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Confidence levels:</strong></p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>HIGH</code></td>
+<td>Directly verifiable from cited source, or mathematical tautology</td>
+</tr>
+<tr>
+<td><code>MEDIUM</code></td>
+<td>Approximate, varies by model/hardware/implementation, but in the right ballpark</td>
+</tr>
+<tr>
+<td><code>LOW</code></td>
+<td>Speculative, experience-based, or extrapolated from limited evidence</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p><strong>Source file abbreviations:</strong> <code>ai-mech</code> = docs/ai-mechanics.md, <code>ctx-win</code> = docs/context-window.md, <code>weak</code> = docs/weak-model-strategies.md, <code>repl</code> = docs/replication-guide.md, <code>xfmr</code> = model-internals/transformer-architecture.md, <code>train</code> = model-internals/training.md, <code>math</code> = model-internals/the-math.md, <code>orch-arch</code> = orchestrator/architecture.md, <code>orch-eval</code> = orchestrator/evaluation.md, <code>orch-impl</code> = orchestrator/implementation.md, <code>proc</code> = PROCESS.md</p>
+<p><strong>Verification IDs</strong> reference <a href="sources.html">SOURCES.md</a>. <code>UNVERIFIED</code> means no external source exists.</p>
+<hr />
+</section>
+<section id="1-architecture-55-claims">
+<h2>1. Architecture (~55 claims)</h2>
+<p>Claims about transformer structure: layers, heads, dimensions, block composition, residual connections, normalization, activation functions.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ARCH-01</td>
+<td>Transformer block: LayerNorm -&gt; Multi-Head Attention -&gt; LayerNorm -&gt; FFN with residual connections</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.1</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-02</td>
+<td>Pre-LN (LayerNorm before sublayers) is standard in modern transformers</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2002.04745">[PRE-LN-2020]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-03</td>
+<td>Large models have ~70B+ parameters, ~80 layers, ~64 attention heads</td>
+<td>APPROX</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a> Table 1 (70B: 80 layers, 64 heads); Anthropic has not published Claude&#x27;s exact size</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-04</td>
+<td>Hidden dimension (d_model) typically 4096-8192</td>
+<td>APPROX</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> (4096 for 7B), <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a> (8192 for 70B)</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-05</td>
+<td>Head dimension d_head = d_model / h, commonly 64-128</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.2.2, <a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> (128 for all sizes)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-06</td>
+<td>FFN expands to ~4x hidden dimension, then contracts back</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.3 (d_ff = 2048, d_model = 512, ratio = 4)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-07</td>
+<td>SwiGLU activation replaces ReLU/GeLU in modern models</td>
+<td>EMPIRICAL</td>
+<td>xfmr, train</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> §3.1</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-08</td>
+<td>RMSNorm replaces LayerNorm in Llama-family models</td>
+<td>EMPIRICAL</td>
+<td>xfmr, train</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> §3.1</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-09</td>
+<td>Grouped-Query Attention (GQA): fewer KV heads than query heads</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> §3.2</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-10</td>
+<td>GQA reduces KV-cache size</td>
+<td>DERIVED</td>
+<td>xfmr</td>
+<td>Derived from ARCH-09: fewer KV heads = fewer K/V vectors to cache</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-11</td>
+<td>Residual connections are additive: each sublayer output is summed into residual stream</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.1, eq. 2</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-12</td>
+<td>Token embedding: lookup table E[token_id] -&gt; R^d_model</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.4</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-13</td>
+<td>Similar tokens (frequent in similar contexts) have similar vectors</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td>General property of trained embeddings; no single canonical citation</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-14</td>
+<td>&quot;def&quot; in Python context: vector close to &quot;function&quot;, far from dictionary &quot;definition&quot;</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td>Illustrative; follows from ARCH-13 but specific example UNVERIFIED</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>ARCH-15</td>
+<td>Self-attention is permutation-invariant without position embeddings</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.5 (why positional encoding is needed)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-16</td>
+<td>Sinusoidal position embeddings: fixed sin/cos functions of position</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.5, eq. 3-4</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-17</td>
+<td>RoPE: rotation matrix applied to Q and K, encodes relative positions</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/2104.09864">[ROPE-2021]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-18</td>
+<td>RoPE dot-product depends on (s-t) not absolute positions: q_t^T R_{s-t} k_s</td>
+<td>DERIVED</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2104.09864">[ROPE-2021]</a> §3.4</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-19</td>
+<td>RoPE frequency basis: omega_m = 10000^(-2m/d_k)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2104.09864">[ROPE-2021]</a> eq. 34</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-20</td>
+<td>Vocabulary size typically ~50k-200k tokens</td>
+<td>APPROX</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a> (128k vocab), varies by model family</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-21</td>
+<td>Output head: linear projection d_model -&gt; vocabulary size, then softmax</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.4</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-22</td>
+<td>Output head sometimes weight-tied with embedding matrix (E^T)</td>
+<td>DESIGN</td>
+<td>xfmr, math</td>
+<td>Common practice; <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> used separate</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-23</td>
+<td>Causal mask: future tokens set to -inf before softmax</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.1 (masked self-attention)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-24</td>
+<td>Attention heads empirically specialize: syntax, semantic, copy, induction heads</td>
+<td>EMPIRICAL</td>
+<td>xfmr, ai-mech</td>
+<td><a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a>; interpretability research on smaller models, messier at scale</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-25</td>
+<td>Induction heads: pattern A-&gt;B seen before, A appears again -&gt; predict B</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-26</td>
+<td>Copy heads attend to prior substring and reproduce it (critical for StrReplace)</td>
+<td>EMPIRICAL</td>
+<td>xfmr, ai-mech</td>
+<td><a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a>; specific StrReplace application UNVERIFIED</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-27</td>
+<td>FFN stores factual knowledge and learned patterns</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td>Probing/causal intervention research; no single canonical paper</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-28</td>
+<td>Attention = &quot;what to look at&quot;, FFN = &quot;what I know about it&quot;</td>
+<td>DESIGN</td>
+<td>xfmr</td>
+<td>Conceptual framing, not a formal claim</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-29</td>
+<td>Decoder-only architecture (no encoder) for modern chat models</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a>, <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a>, <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a>, [MISTRAL-2023] all decoder-only</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-30</td>
+<td>sqrt(d_k) scaling prevents softmax saturation and gradient vanishing</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.2.1 (explicit motivation)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-31</td>
+<td>Multi-head: split into h heads, compute independently, concatenate, project with W_O</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.2.2, eq. 5</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-32</td>
+<td>GQA replication factor: h_Q = r * h_KV for integer r</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> §3.2</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-33</td>
+<td>SwiGLU has ~1.5x parameters per layer vs classical FFN at same d_ff</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>3 * d_model * d_ff vs 2 * d_model * d_ff</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-34</td>
+<td>d_model=4096, d_ff=8192: ~67M FFN parameters per layer (classical)</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>2 * 4096 * 8192 = 67,108,864</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-35</td>
+<td>Each token passes through every layer sequentially</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> architecture description</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-36</td>
+<td>Width grows representation richness; depth grows sequential computation steps</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td>Standard transformer analysis</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-37</td>
+<td>Residual stream: early-layer information available at layer 80 via skip connections</td>
+<td>DERIVED</td>
+<td>xfmr</td>
+<td>Follows from ARCH-11; identity shortcut preserves information</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-38</td>
+<td>Decision accumulation: ~layer 20 encodes task class, ~layer 40 chosen tool, ~layer 80 specific arguments</td>
+<td>APPROX</td>
+<td>xfmr</td>
+<td>Illustrative walkthrough; approximate layer ranges UNVERIFIED for specific models</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>ARCH-39</td>
+<td>In-context learning: activation-driven retrieval, not gradient descent at inference</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a></td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>ARCH-40</td>
+<td>Model weights are frozen at inference time</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Standard inference; no online weight updates</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-41</td>
+<td>Five-component architecture: Language Model, Tool Runtime, Tool Suite, Context Manager, Feedback Loop</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Architecture defined by this documentation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-42</td>
+<td>System has 13 tools: Read, Write, StrReplace, Grep, Glob, SemanticSearch, Shell, Task, WebSearch, WebFetch, AskQuestion, TodoWrite, ReadLints</td>
+<td>DESIGN</td>
+<td>ai-mech</td>
+<td>Tool set as specified in the documentation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>ARCH-43</td>
+<td>SemanticSearch: query embedded by separate embedding model, cosine similarity against pre-computed vectors</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Standard RAG implementation</td>
+<td>HIGH</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="2-memory-and-compute-45-claims">
+<h2>2. Memory and Compute (~45 claims)</h2>
+<p>VRAM requirements, KV-cache sizes, attention scaling, context size effects, quantization.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MEM-01</td>
+<td>Dense self-attention scales O(N^2) in sequence length</td>
+<td>FACT</td>
+<td>ctx-win, math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.2 (QK^T matrix is N x N)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-02</td>
+<td>128k vs 32k context: (128/32)^2 = 16x pairwise attention work</td>
+<td>DERIVED</td>
+<td>ctx-win</td>
+<td>Direct from MEM-01: (4)^2 = 16</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-03</td>
+<td>Doubling context quadruples naive attention work</td>
+<td>DERIVED</td>
+<td>ctx-win</td>
+<td>Direct from MEM-01</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-04</td>
+<td>KV-cache formula: n_layers * L * 2 * n_kv * d_head * bytes_per_element</td>
+<td>DERIVED</td>
+<td>ctx-win, math</td>
+<td>Derivable from transformer architecture; each layer stores K and V</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-05</td>
+<td>70B-class model (80 layers, 8 KV heads, 128 dim, 128k context, FP16): ~40GB KV-cache</td>
+<td>DERIVED</td>
+<td>ctx-win</td>
+<td>80 * 131072 * 2 * 8 * 128 * 2 bytes = ~42.9 billion bytes ≈ 40GB</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-06</td>
+<td>KV-cache is ON TOP of model weights in VRAM</td>
+<td>FACT</td>
+<td>ctx-win</td>
+<td>Standard inference architecture</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-07</td>
+<td>24GB GPU may fit model weights but not 128k of KV-cache</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Follows from MEM-05 + model weight size; specific GPU UNVERIFIED</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-08</td>
+<td>KV-cache quantization (FP8/INT8) divides footprint by ~2-4x vs FP16</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td><a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a> quantization tables; exact ratio depends on implementation</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-09</td>
+<td>7B Q4 model needs ~4GB VRAM per instance</td>
+<td>APPROX</td>
+<td>weak</td>
+<td><a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a> README benchmarks; varies by exact quantization and context</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-10</td>
+<td>5 parallel 7B Q4 instances need ~20GB VRAM</td>
+<td>DERIVED</td>
+<td>weak</td>
+<td>5 * MEM-09 = ~20GB (ignoring shared overhead)</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-11</td>
+<td>Fits on single RTX 3090/4090 class GPU</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>RTX 3090: 24GB, RTX 4090: 24GB; MEM-10 fits with margin</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-12</td>
+<td>Prefill (initial prompt) requires O(N^2) attention computation</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td>All-pairs attention computation for the initial prompt</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-13</td>
+<td>Decode (each new token) with KV-cache: O(N) attention per token + O(1) FFN</td>
+<td>FACT</td>
+<td>xfmr, math</td>
+<td>Only attend to cached KV + new position; FFN is per-token</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-14</td>
+<td>KV-cache grows linearly with context length per layer</td>
+<td>FACT</td>
+<td>ctx-win, math</td>
+<td>Each new token adds one K and one V vector per layer per KV-head</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-15</td>
+<td>KV-cache: prior tokens&#x27; K and V do not change (weights fixed, prefix states fixed)</td>
+<td>FACT</td>
+<td>xfmr</td>
+<td>Autoregressive property; no recomputation needed</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-16</td>
+<td>200 lines of code: often ~1,300-1,800 tokens</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Depends on language and style; rough estimate</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-17</td>
+<td>System prompt: 800-1,500 tokens common in agent stacks</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Varies by implementation; order-of-magnitude estimate</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-18</td>
+<td>~4 characters per token for English-ish text on average</td>
+<td>APPROX</td>
+<td>ai-mech, ctx-win</td>
+<td>Approximate; depends on tokenizer. ~0.75 words/token for English</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-19</td>
+<td>~0.75 words per token in English; code skews higher</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Depends on tokenizer and content type</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-20</td>
+<td>1-3B model: ~3-8 GB FP16 memory</td>
+<td>APPROX</td>
+<td>repl</td>
+<td><a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a> size tables; exact depends on architecture</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-21</td>
+<td>7-13B model: ~14-28 GB FP16 memory</td>
+<td>APPROX</td>
+<td>repl</td>
+<td><a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a> size tables</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-22</td>
+<td>~34B model: ~68+ GB FP16 memory</td>
+<td>APPROX</td>
+<td>repl</td>
+<td><a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a> size tables</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-23</td>
+<td>70B+ model: multi-GPU or aggressive quantization required</td>
+<td>APPROX</td>
+<td>repl</td>
+<td>70B * 2 bytes = 140GB FP16; exceeds single consumer GPU</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-24</td>
+<td>Context window sizes: 4k (early GPT-3), 8k (GPT-4 initial), 32k, 128k (Claude), 200k, 1M+ (Gemini)</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Publicly announced context sizes; approximate</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-25</td>
+<td>Everything shares the same context budget: system + history + tools + output</td>
+<td>FACT</td>
+<td>ctx-win</td>
+<td>Fundamental constraint of transformer context windows</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MEM-26</td>
+<td>Speculative decoding: 2-3x speedup when draft model aligns well with target</td>
+<td>APPROX</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2211.17192">[SPEC-DECODE-2023]</a> reports 2-3x on tested configurations</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-27</td>
+<td>Smaller quantizations (Q4_K_M etc.) speed up inference but increase malformed JSON and hallucination rates</td>
+<td>EMPIRICAL</td>
+<td>repl</td>
+<td>Community benchmarks; UNVERIFIED systematic study</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>MEM-28</td>
+<td>Can add 10-40%+ overhead in real runtimes (KV-cache allocation)</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Implementation-dependent; order-of-magnitude estimate</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-29</td>
+<td>Local stacks advertising 128k architectural support but defaulting to 4k-8k in practice</td>
+<td>EMPIRICAL</td>
+<td>ctx-win</td>
+<td>Observed in Ollama/llama.cpp defaults; not a universal rule</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MEM-30</td>
+<td>128k context: entire small codebase (~50 files, ~5000 lines) can fit</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>~5000 lines * ~15 tokens/line = ~75k tokens; rough estimate</td>
+<td>MEDIUM</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="3-training-50-claims">
+<h2>3. Training (~50 claims)</h2>
+<p>Pre-training data, compute, SFT, RLHF, fine-tuning requirements, tokenizer training.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TRN-01</td>
+<td>Pre-training objective: predict next token (everything emerges from this)</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a>; standard language modeling objective</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-02</td>
+<td>Pre-training data: trillions of tokens from internet, code, books, papers</td>
+<td>APPROX</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> (2T tokens), <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a> (15T+ tokens)</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-03</td>
+<td>7B model: ~10^3 GPU-hours on A100-class hardware</td>
+<td>APPROX</td>
+<td>train</td>
+<td>Rough estimate; <a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> doesn&#x27;t publish exact, but Chinchilla scaling gives ballpark</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>TRN-04</td>
+<td>70B model: ~10^5 GPU-hours on A100-class hardware</td>
+<td>APPROX</td>
+<td>train</td>
+<td>Rough estimate; same scaling analysis</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>TRN-05</td>
+<td>Cloud GPU pricing: single-digit to low tens of USD per A100-hour</td>
+<td>APPROX</td>
+<td>train</td>
+<td>Market pricing; varies by provider and era</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>TRN-06</td>
+<td>SFT needs 10k-100k high-quality dialog examples</td>
+<td>APPROX</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> used ~13k demos; varies widely by task</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-07</td>
+<td>SFT compute: 1-8 GPUs for hours to days</td>
+<td>APPROX</td>
+<td>train</td>
+<td>Community practice; depends on model size and data</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-08</td>
+<td>SFT trains with masked loss only on assistant tokens</td>
+<td>DESIGN</td>
+<td>train</td>
+<td>Common practice in instruction tuning; not universal</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-09</td>
+<td>RLHF: generate multiple responses, humans rank, train reward model, RL optimization</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> methodology</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-10</td>
+<td>Constitutional AI: model evaluates own outputs against written principles</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2212.08073">[CAI-2022]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-11</td>
+<td>RLHF includes KL penalty to regularize toward SFT model</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> §3.3</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-12</td>
+<td>BPE: start with bytes, iteratively merge most frequent adjacent pairs</td>
+<td>FACT</td>
+<td>train, math</td>
+<td><a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-13</td>
+<td>BPE merges form deterministic stack: encoding applies merges in learned order</td>
+<td>FACT</td>
+<td>train, math</td>
+<td><a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> algorithm specification</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-14</td>
+<td>Vocabulary size tradeoff: 32k (more tokens per text) vs 100k (fewer tokens, more VRAM for embeddings)</td>
+<td>APPROX</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/1808.06226">[SENTENCEPIECE-2018]</a>; general tradeoff</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-15</td>
+<td>LoRA: low-rank adapter matrices W&#x27; = W + BA, rank r often 8-128</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-16</td>
+<td>LoRA dataset: 1k-10k examples for single-domain JSON tasks</td>
+<td>APPROX</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a>; varies by domain</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-17</td>
+<td>LoRA on 7B-13B: single 24GB GPU, hours not months</td>
+<td>APPROX</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a> demonstrated 65B on single 48GB GPU</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-18</td>
+<td>70B fine-tuning: multi-GPU or heavy offload required</td>
+<td>APPROX</td>
+<td>train</td>
+<td>VRAM exceeds single consumer GPU; <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a></td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-19</td>
+<td>LoRA adapters: tens to hundreds of MB vs full checkpoints 13GB+</td>
+<td>APPROX</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a> (adapters ~1-10% of full model parameters)</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-20</td>
+<td>LoRA has less catastrophic forgetting than full fine-tuning</td>
+<td>EMPIRICAL</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a>, <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a> comparisons</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-21</td>
+<td>Tool-use training: ~500 examples per tool recommended</td>
+<td>APPROX</td>
+<td>train</td>
+<td>Engineering estimate; UNVERIFIED systematic study</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>TRN-22</td>
+<td>13 tools * ~500 examples = ~6,500 training dialogs</td>
+<td>DERIVED</td>
+<td>train</td>
+<td>Direct multiplication of TRN-21</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>TRN-23</td>
+<td>Prompt engineering (no training) works for 13B+ models, unreliable for weak ones</td>
+<td>EMPIRICAL</td>
+<td>train</td>
+<td>Community experience; <a href="https://arxiv.org/abs/2305.14314">[QLORA-2023]</a> shows smaller models need fine-tuning</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>TRN-24</td>
+<td>Pre-trained open weights (Llama, Qwen, etc.) are downloadable files</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a>, <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a> release pages</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-25</td>
+<td>Post-apocalypse: can&#x27;t pre-train from scratch without massive compute</td>
+<td>FACT</td>
+<td>train</td>
+<td>Follows from TRN-03/TRN-04 compute requirements</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-26</td>
+<td>Alignment can reduce raw capability on edge tasks or increase verbosity</td>
+<td>EMPIRICAL</td>
+<td>train</td>
+<td>Known alignment tax; <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a> acknowledges tradeoffs</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-27</td>
+<td>DPO as alternative to PPO-based RLHF: simplified alignment training</td>
+<td>FACT</td>
+<td>train</td>
+<td><a href="https://arxiv.org/abs/2305.18290">[DPO-2023]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-28</td>
+<td>Small models forget constraints, hallucinate arguments, emit malformed JSON</td>
+<td>EMPIRICAL</td>
+<td>train</td>
+<td>Community benchmarks; observed in practice</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-29</td>
+<td>Mixing a random tokenizer with exported weights is invalid</td>
+<td>FACT</td>
+<td>train</td>
+<td>Embedding layer is tokenizer-specific</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-30</td>
+<td>Context window is measured in tokens, not characters or words</td>
+<td>FACT</td>
+<td>train</td>
+<td>Fundamental transformer property</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-31</td>
+<td>BPE vocabulary:</td>
+<td>V</td>
+<td>=</td>
+<td>V_base</td>
+<td>+ M merges</td>
+<td>FACT</td>
+<td>math</td>
+<td>Direct from BPE algorithm definition</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-32</td>
+<td>BPE is lossless over the training alphabet</td>
+<td>FACT</td>
+<td>math</td>
+<td>Merges are reversible; decode by expanding merge symbols</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>TRN-33</td>
+<td>Few-shot prompting: 2-5 canonical examples in system prompt as shortcut for fine-tuning</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Common engineering practice</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>TRN-34</td>
+<td>Schema-valid JSON rate as a fine-tuning evaluation metric</td>
+<td>DESIGN</td>
+<td>train</td>
+<td>Practical recommendation</td>
+<td>HIGH</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="4-mathematical-formulas-60-claims">
+<h2>4. Mathematical Formulas (~60 claims)</h2>
+<p>Attention, softmax, cross-entropy, backpropagation, AdamW, BPE, RoPE, normalization.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MATH-01</td>
+<td>Attention(Q,K,V) = softmax(QK^T / sqrt(d_k)) * V</td>
+<td>FACT</td>
+<td>math, ai-mech</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> eq. 1</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-02</td>
+<td>Q = XW_Q, K = XW_K, V = XW_V (projection matrices)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> eq. 2</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-03</td>
+<td>softmax(z)_i = exp(z_i) / sum_j(exp(z_j))</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard definition</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-04</td>
+<td>MultiHead = Concat(head_1,...,head_h) * W_O</td>
+<td>FACT</td>
+<td>math, ai-mech</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> eq. 5</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-05</td>
+<td>Causal masking: set S_ij = -inf for j &gt; i before softmax</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.1 (decoder masking)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-06</td>
+<td>FFN(x) = activation(xW_1 + b_1)W_2 + b_2</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> eq. 2</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-07</td>
+<td>SwiGLU: FFN(x) = (silu(xW_gate) * xW_up) * W_down</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> §3.1; Shazeer (2020) &quot;GLU Variants&quot;</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-08</td>
+<td>silu(u) = u * sigmoid(u) = u / (1 + e^(-u))</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard SiLU/Swish definition</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-09</td>
+<td>LayerNorm(x) = gamma * (x - mean) / sqrt(var + eps) + beta</td>
+<td>FACT</td>
+<td>math</td>
+<td>Ba et al. (2016) &quot;Layer Normalization&quot;</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-10</td>
+<td>RMSNorm(x) = gamma * x / sqrt(mean(x^2) + eps)</td>
+<td>FACT</td>
+<td>math</td>
+<td>Zhang &amp; Sennrich (2019); no beta term</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-11</td>
+<td>Pre-norm: y = x + Sublayer(LayerNorm(x))</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2002.04745">[PRE-LN-2020]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-12</td>
+<td>Post-norm: y = LayerNorm(x + Sublayer(x))</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> original formulation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-13</td>
+<td>Cross-entropy loss: L = -sum(y_true * log(y_pred))</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard information theory</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-14</td>
+<td>Stable form: L_CE(logits, c) = -logit_c + log(sum(exp(logits)))</td>
+<td>FACT</td>
+<td>math</td>
+<td>Log-sum-exp trick; standard implementation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-15</td>
+<td>Perplexity = exp(L) where L is avg negative log-prob per token</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard definition</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-16</td>
+<td>Cross-entropy + softmax gradient: dL/d_logit_v = p_hat_v - y_v</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>Standard derivation; <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> implicitly</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-17</td>
+<td>Softmax Jacobian: diag(s) - s*s^T</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard calculus result</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-18</td>
+<td>Attention gradients: dL/dQ = (1/sqrt(d_k)) * dL/dS * K</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>Chain rule through attention formula</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-19</td>
+<td>Attention gradients: dL/dK = (1/sqrt(d_k)) * (dL/dS)^T * Q</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>Chain rule through attention formula</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-20</td>
+<td>Attention gradients: dL/dV = A^T * dL/dO</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>Chain rule through attention formula</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-21</td>
+<td>Residual gradient: dL/dx = dL/dy + dL/dy * dF/dx (identity + sublayer)</td>
+<td>FACT</td>
+<td>math</td>
+<td>Chain rule; identity path prevents vanishing gradients</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-22</td>
+<td>Adam: m_t = beta_1 * m_{t-1} + (1-beta_1) * g_t</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a>; Kingma &amp; Ba (2014)</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-23</td>
+<td>Adam: v_t = beta_2 * v_{t-1} + (1-beta_2) * g_t^2</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-24</td>
+<td>Adam bias correction: m_hat = m_t / (1 - beta_1^t)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-25</td>
+<td>Adam update: theta -= eta * m_hat / (sqrt(v_hat) + eps)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-26</td>
+<td>AdamW: decoupled weight decay theta -= eta * (m_hat/(sqrt(v_hat)+eps) + lambda*theta)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1711.05101">[ADAMW-2019]</a> eq. 1</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-27</td>
+<td>Linear warmup: eta_t = eta_max * t / T_warm for t &lt;= T_warm</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard practice; <a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §5.3</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-28</td>
+<td>Cosine decay after warmup</td>
+<td>FACT</td>
+<td>math</td>
+<td>Loshchilov &amp; Hutter (2016) &quot;SGDR&quot;</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-29</td>
+<td>Gradient clipping: scale gradient if norm &gt; threshold tau</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard training practice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-30</td>
+<td>Gradient accumulation: B_large = S * B_micro; average gradients over S steps</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard technique for simulating large batches</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-31</td>
+<td>BPE pair selection: (a*, b*) = argmax count(a,b)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> algorithm</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-32</td>
+<td>BPE: replacements are greedy left-to-right</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a> implementation detail</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-33</td>
+<td>RoPE rotation matrix: 2x2 blocks with cos/sin for each dimension pair</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2104.09864">[ROPE-2021]</a> eq. 34</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-34</td>
+<td>RoPE: block-diagonal orthogonal matrix R_t in R^(d_k x d_k)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2104.09864">[ROPE-2021]</a> §3</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-35</td>
+<td>RoPE composition: R_t^T * R_s = R_{s-t}</td>
+<td>DERIVED</td>
+<td>math</td>
+<td>Rotation matrices compose; <a href="https://arxiv.org/abs/2104.09864">[ROPE-2021]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-36</td>
+<td>Sinusoidal PE: PE_{t,2i} = sin(t / 10000^(2i/d_model))</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> eq. 3</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-37</td>
+<td>Sinusoidal PE: PE_{t,2i+1} = cos(t / 10000^(2i/d_model))</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> eq. 4</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-38</td>
+<td>QK^T entry magnitude grows like O(sqrt(d_k)); sqrt scaling prevents saturation</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/1706.03762">[VASWANI-2017]</a> §3.2.1 footnote 4</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-39</td>
+<td>Quantization: q = round(x/s) + z, x ≈ s*(q-z)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a> standard quantization formula</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-40</td>
+<td>Training loss averaged over all tokens in batch: L = 1/(BN) * sum</td>
+<td>FACT</td>
+<td>math</td>
+<td>Standard language modeling loss</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-41</td>
+<td>Residual path has Jacobian contribution I (identity) per layer</td>
+<td>FACT</td>
+<td>math</td>
+<td>Direct from residual connection definition</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>MATH-42</td>
+<td>Pre-norm tends to train more stably than post-norm</td>
+<td>EMPIRICAL</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2002.04745">[PRE-LN-2020]</a></td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>MATH-43</td>
+<td>GQA indexing: K/V expanded via floor((l-1)/r)</td>
+<td>FACT</td>
+<td>math</td>
+<td><a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a> implementation</td>
+<td>HIGH</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="5-performance-and-quality-40-claims">
+<h2>5. Performance and Quality (~40 claims)</h2>
+<p>Accuracy estimates, success rate math, quality ceilings, feedback loop impact.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PERF-01</td>
+<td>P(at least one success in N tries) = 1 - (1-p)^N</td>
+<td>FACT</td>
+<td>weak</td>
+<td>Binomial probability; mathematical identity</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-02</td>
+<td>p=0.4, N=5: success rate ~92.2%</td>
+<td>DERIVED</td>
+<td>weak</td>
+<td>1 - 0.6^5 = 1 - 0.07776 = 0.92224</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-03</td>
+<td>p=0.4, N=10: success rate ~99.4%</td>
+<td>DERIVED</td>
+<td>weak</td>
+<td>1 - 0.6^10 = 1 - 0.006047 = 0.993953</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-04</td>
+<td>Majority vote formula: P_maj(k,p) = sum_{i=floor(k/2)+1}^{k} C(k,i) p^i (1-p)^{k-i}</td>
+<td>FACT</td>
+<td>weak</td>
+<td>Binomial distribution; mathematical identity</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-05</td>
+<td>p=0.7, k=3: majority correct 78.4%</td>
+<td>DERIVED</td>
+<td>weak</td>
+<td>C(3,2)*0.7^2*0.3 + C(3,3)*0.7^3 = 0.441 + 0.343 = 0.784</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-06</td>
+<td>p=0.7, k=5: majority correct ~83.7%</td>
+<td>DERIVED</td>
+<td>weak</td>
+<td>Binomial sum; verified computation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-07</td>
+<td>Single-shot accuracy: ~80% task completion</td>
+<td>APPROX</td>
+<td>repl</td>
+<td>Rough product-level estimate; UNVERIFIED systematic benchmark</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-08</td>
+<td>+ linter feedback: ~90%</td>
+<td>APPROX</td>
+<td>repl</td>
+<td>Rough estimate; UNVERIFIED systematic benchmark</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-09</td>
+<td>+ test feedback: ~95%</td>
+<td>APPROX</td>
+<td>repl</td>
+<td>Rough estimate; UNVERIFIED systematic benchmark</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-10</td>
+<td>+ all feedback + user clarification: ~98%</td>
+<td>APPROX</td>
+<td>repl</td>
+<td>Rough estimate; UNVERIFIED systematic benchmark</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-11</td>
+<td>Weak model with full pipeline: 80-90% of Claude-like usefulness on checked tasks</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>UNVERIFIED; experience-based estimate. No published benchmark</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-12</td>
+<td>Simple tasks (rename, add import): ~99% quality with best-of-3</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>UNVERIFIED; follows from validators catching most errors</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-13</td>
+<td>Medium tasks (add function, fix bug): ~85-90% with full pipeline</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>UNVERIFIED; experience-based estimate</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-14</td>
+<td>Complex tasks (multi-file refactor): ~70-80% with everything</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>UNVERIFIED; experience-based estimate</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-15</td>
+<td>Architecture decisions: ~50-60% with techniques</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>UNVERIFIED; this is where model quality truly matters</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-16</td>
+<td>Iterative refinement: pass 1 ~60%, pass 2 ~75%, pass 3 ~85%</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>Illustrative; UNVERIFIED specific numbers</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-17</td>
+<td>Temperature 0 repeats mistakes (reduces diversity)</td>
+<td>FACT</td>
+<td>weak</td>
+<td>Temperature 0 = greedy decoding = deterministic; same input = same output</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-18</td>
+<td>Total weak-LM calls per user message: roughly 25-40</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>Depends on pipeline configuration; order-of-magnitude estimate</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-19</td>
+<td>Wall-clock with parallelism: 3-5x a strong model call</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>Depends on hardware and parallelism; UNVERIFIED</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-20</td>
+<td>Weak model 40% single-shot accuracy as motivating example</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>Illustrative; actual p varies by model and task</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>PERF-21</td>
+<td>Error compounding across depth: 90% per step -&gt; 0.9^k reliability</td>
+<td>DERIVED</td>
+<td>orch-arch</td>
+<td>Standard independent event multiplication</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-22</td>
+<td>Depth 4 at 90% per step: 0.9^4 ≈ 65.6% end-to-end</td>
+<td>DERIVED</td>
+<td>orch-arch</td>
+<td>0.9^4 = 0.6561</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-23</td>
+<td>Orchestration: ~3-5x more model calls than flat system</td>
+<td>APPROX</td>
+<td>orch-arch</td>
+<td>Depends on task complexity and decomposition; estimate</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>PERF-24</td>
+<td>Flat agent success drops below ~70% for complex tasks (when orchestration helps)</td>
+<td>APPROX</td>
+<td>orch-arch</td>
+<td>UNVERIFIED threshold; engineering heuristic</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-25</td>
+<td>Verification is easier than generation for weak models</td>
+<td>EMPIRICAL</td>
+<td>weak</td>
+<td>General observation from ML; classification &lt; generation complexity</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>PERF-26</td>
+<td>Weak models: better at checking correctness than producing correct output</td>
+<td>EMPIRICAL</td>
+<td>weak</td>
+<td>Related to PERF-25; UNVERIFIED systematic comparison</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>PERF-27</td>
+<td>Focused prompts outperform general prompts for weak models</td>
+<td>EMPIRICAL</td>
+<td>weak</td>
+<td>Community experience; UNVERIFIED controlled study</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>PERF-28</td>
+<td>High fluency correlates weakly with factual accuracy</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>General observation; model can be confidently wrong</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>PERF-29</td>
+<td>Best-of-N: N=3 simple, N=5 medium, N=10 complex (diminishing returns beyond 10)</td>
+<td>DESIGN</td>
+<td>weak</td>
+<td>Engineering recommendation; UNVERIFIED optimal values</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-30</td>
+<td>Tree search branching factor b ≈ 3-5</td>
+<td>DESIGN</td>
+<td>weak</td>
+<td>Engineering recommendation</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>PERF-31</td>
+<td>Tree search: worst-case O(b^d) node expansions without pruning</td>
+<td>DERIVED</td>
+<td>weak</td>
+<td>Standard tree complexity</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-32</td>
+<td>AlphaCode: generate thousands of solutions, filter with tests, cluster survivors</td>
+<td>EMPIRICAL</td>
+<td>weak</td>
+<td><a href="https://arxiv.org/abs/2203.07814">[ALPHACODE-2022]</a> methodology</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>PERF-33</td>
+<td>80% of Claude is still enormously useful</td>
+<td>APPROX</td>
+<td>weak</td>
+<td>Subjective but defensible; UNVERIFIED quantification</td>
+<td>LOW</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="6-behavioral-and-empirical-50-claims">
+<h2>6. Behavioral and Empirical (~50 claims)</h2>
+<p>Context position effects, tokenization patterns, model limitations, tool behavior.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>BEH-01</td>
+<td>Lost in the middle: U-shaped attention utility (strong at start/end, weak in middle)</td>
+<td>EMPIRICAL</td>
+<td>ctx-win</td>
+<td><a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-02</td>
+<td>Middle-placed instructions fail more often than start/end placement</td>
+<td>EMPIRICAL</td>
+<td>ctx-win</td>
+<td><a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a></td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-03</td>
+<td>~50k+ tokens: needle-in-haystack recall can dip</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Model-dependent; <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a> tested up to 128k</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>BEH-04</td>
+<td>Autoregressive constraint: each token generated left-to-right, can&#x27;t go back</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Causal masking definition; fundamental to decoder transformers</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-05</td>
+<td>Early misleading tokens are sticky (condition subsequent generation)</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Autoregressive property: generated tokens become part of context</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-06</td>
+<td>Model has no persistent memory between conversations</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Standard inference; weights frozen, no state between sessions</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-07</td>
+<td>No true understanding — pattern matching on tokens, not comprehension</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Philosophical claim; functionally accurate for engineering purposes</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-08</td>
+<td>No reliable confidence estimation — generates confident text regardless of certainty</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Observed behavior; softmax probabilities not calibrated to truth</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-09</td>
+<td>No self-awareness of errors until external feedback</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Model doesn&#x27;t distinguish correct from incorrect without validators</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-10</td>
+<td>No learning during conversation — weights don&#x27;t change, context accumulates</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Standard inference; no online weight updates in production</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-11</td>
+<td>Before tool results, model may invent file paths (hallucination)</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Observed behavior; model predicts plausible paths</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-12</td>
+<td>After Read/Glob results, attention copies real paths, reducing fabrication</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Copy mechanism reduces but doesn&#x27;t eliminate hallucination</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-13</td>
+<td>StrReplace requires exact old_string including whitespace</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Tool specification; exact match required</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-14</td>
+<td>CRLF vs LF mismatch can cause StrReplace failure</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Exact string matching fails on invisible character differences</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-15</td>
+<td>Planning IS generation that constrains future generation</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Autoregressive property: &quot;First, I&#x27;ll...&quot; tokens condition later output</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-16</td>
+<td>Chain-of-thought tokens shift probability distributions for subsequent tokens</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Reasoning tokens become context that conditions next-token prediction</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-17</td>
+<td>Chain-of-thought can reason into wrong conclusions just as easily as right ones</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>No correctness guarantee; reasoning is still next-token prediction</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-18</td>
+<td>At 4k-8k context, model &quot;thrashes&quot; — can&#x27;t hold plan + code + conversation</td>
+<td>EMPIRICAL</td>
+<td>ctx-win</td>
+<td>Observed behavior at small context sizes</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-19</td>
+<td>3-6 substantive turns before conversation amnesia (at small context)</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Depends on turn length and tool usage; rough estimate</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>BEH-20</td>
+<td>32k-64k: 5-10 modest files fit alongside system + tools + chat</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Depends on file sizes and system prompt; order-of-magnitude</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-21</td>
+<td>32k-64k: 15-20 substantive turns remain coherent</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Depends on tool payload sizes; rough estimate</td>
+<td>LOW</td>
+</tr>
+<tr>
+<td>BEH-22</td>
+<td>Attention head families (syntax, semantic, copy, induction) are tendencies, not guarantees</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a>; large models are messier</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-23</td>
+<td>In-context learning: model picks up patterns from examples in the prompt</td>
+<td>EMPIRICAL</td>
+<td>xfmr</td>
+<td><a href="https://arxiv.org/abs/2209.11895">[INDUCTION-2022]</a>; demonstrated via induction head mechanism</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-24</td>
+<td>Tools execute in a sandbox with configurable permissions</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>System-level implementation detail</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-25</td>
+<td>Oversized tool outputs are truncated with explicit markers</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>System-level implementation detail</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-26</td>
+<td>Subagent returns single aggregated result string to parent</td>
+<td>FACT</td>
+<td>ai-mech</td>
+<td>Task tool specification</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-27</td>
+<td>Subagent context is separate from parent context</td>
+<td>FACT</td>
+<td>ai-mech, orch-arch</td>
+<td>Each agent gets its own context window</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>BEH-28</td>
+<td>Dense Python can be more token-efficient than repetitive prose</td>
+<td>APPROX</td>
+<td>ai-mech</td>
+<td>Depends on tokenizer; short keywords vs long words</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-29</td>
+<td>RLHF-style tuning biases model toward valid tool syntax</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Training-dependent; true for tool-use-trained models</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-30</td>
+<td>Online weight updates are uncommon in production assistants</td>
+<td>EMPIRICAL</td>
+<td>ai-mech</td>
+<td>Current industry practice; may change</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>BEH-31</td>
+<td>Context quality degrades around ~50k tokens in long contexts</td>
+<td>APPROX</td>
+<td>ctx-win</td>
+<td>Model-dependent; <a href="https://arxiv.org/abs/2307.03172">[LOST-MIDDLE-2023]</a> findings</td>
+<td>LOW</td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="7-design-choices-55-claims">
+<h2>7. Design Choices (~55 claims)</h2>
+<p>Engineering decisions made for this system: thresholds, protocols, configurations.</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>ID</th>
+<th>Claim</th>
+<th>Type</th>
+<th>Source</th>
+<th>Verification</th>
+<th>Confidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DES-01</td>
+<td>Orchestrator max_depth = 3</td>
+<td>DESIGN</td>
+<td>orch-arch, orch-impl</td>
+<td>Engineering choice; rationale in PERF-21/22</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-02</td>
+<td>Max 2 retries per sub-agent before escalation</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-03</td>
+<td>Sub-agent timeout: 120 seconds</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering choice for interactive UX</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-04</td>
+<td>Linter loop: max 3 iterations (edit -&gt; lint -&gt; fix)</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-05</td>
+<td>Test loop: max 3 iterations (implement -&gt; test -&gt; fix)</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-06</td>
+<td>Committee voting: K=3 orchestrator instances for plans</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-07</td>
+<td>Orchestrator system prompt: aim ~2k tokens</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering budget allocation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-08</td>
+<td>Sub-agent summaries capped at ~500 tokens</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering budget allocation</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-09</td>
+<td>Four sub-agent roles: planner, coder, reviewer, explorer</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>System design choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-10</td>
+<td>DEFAULT_MAX_ITERATIONS = 25 for agent loop</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Code constant</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-11</td>
+<td>Ollama default host: http://127.0.0.1:11434</td>
+<td>FACT</td>
+<td>orch-impl</td>
+<td><a href="https://ollama.com">[OLLAMA]</a> default port</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-12</td>
+<td>CLI modes: plan, ask, agent, debug</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>System design choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-13</td>
+<td>Benchmark: 35 tasks across 4 tiers (10+10+10+5)</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Evaluation design choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-14</td>
+<td>Benchmark: 3 runs per task per system</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Statistical protocol</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-15</td>
+<td>Benchmark: report median across runs</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Statistical protocol</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-16</td>
+<td>McNemar&#x27;s test for paired binary outcomes, p &lt; 0.05</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td><a href="https://doi.org/10.1007/BF02295996">[MCNEMAR-1947]</a>; standard statistical test</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-17</td>
+<td>Orchestrator worthwhile threshold: &gt;=10 percentage points pass rate advantage</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Engineering threshold</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-18</td>
+<td>Regression detection: &gt;5pp drop vs trailing k=3 campaigns</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Engineering threshold</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-19</td>
+<td>Temperature protocol: 0.7 for diversity, 0.1 for deterministic</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Common practice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-20</td>
+<td>Use orchestrator when task touches &gt;3 files</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering heuristic</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-21</td>
+<td>Use orchestrator when task requires &gt;5 logical steps</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering heuristic</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-22</td>
+<td>Context budget: system ~5k tokens, IDE ~1-3k, completion reserve ~8-16k</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering allocation for 128k window</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>DES-23</td>
+<td>Remaining for history: ~100-110k tokens (in 128k window)</td>
+<td>DERIVED</td>
+<td>repl</td>
+<td>128k - 5k - 3k - 16k ≈ 104k</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>DES-24</td>
+<td>File read cap: 500 lines per read</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering limit</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-25</td>
+<td>Shell command timeout: 120 seconds</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering limit</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-26</td>
+<td>Grep timeout: 60 seconds</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Code constant</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-27</td>
+<td>Shell default timeout: 30 seconds</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Code constant</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-28</td>
+<td>Ruff linter timeout: 120 seconds</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Code constant</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-29</td>
+<td>Pylint fallback timeout: 300 seconds</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Code constant</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-30</td>
+<td>Benchmark subprocess timeout: 600 seconds</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Code constant</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-31</td>
+<td>Glob results capped at 500 entries</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering limit</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-32</td>
+<td>Semantic search chunks: 512-1024 tokens with overlap</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Engineering recommendation</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>DES-33</td>
+<td>Keep first user message + latest N turns as context anchors</td>
+<td>DESIGN</td>
+<td>repl</td>
+<td>Context trimming strategy</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-34</td>
+<td>Planner should produce 3-12 steps</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Prompt guidance</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-35</td>
+<td>Role prompts: ~200-500 words each</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering allocation</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>DES-36</td>
+<td>Total orchestrator implementation: ~680 lines of Python</td>
+<td>APPROX</td>
+<td>repl, orch-impl</td>
+<td>Approximate; depends on exact implementation</td>
+<td>MEDIUM</td>
+</tr>
+<tr>
+<td>DES-37</td>
+<td>Example model: Qwen 2.5 7B Q4_K_M for benchmarking</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Example choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-38</td>
+<td>Benchmark completeness metric: delivered_expected / total_expected</td>
+<td>DERIVED</td>
+<td>orch-eval</td>
+<td>Simple ratio definition</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-39</td>
+<td>Tier 4 rubric scoring: 0-2 per criterion (absent/partial/full)</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Evaluation protocol</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-40</td>
+<td>Tier 4 pass threshold: &gt;=85% of maximum rubric score</td>
+<td>DESIGN</td>
+<td>orch-eval</td>
+<td>Evaluation protocol</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-41</td>
+<td>3 × 2 × 35 = 210 runs per benchmark campaign</td>
+<td>DERIVED</td>
+<td>orch-eval</td>
+<td>3 runs * 2 systems * 35 tasks</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-42</td>
+<td>TodoWrite as external memory for task tracking</td>
+<td>DESIGN</td>
+<td>ai-mech</td>
+<td>System design choice</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-43</td>
+<td>StrReplace default: replace_all = false (single occurrence)</td>
+<td>DESIGN</td>
+<td>ai-mech</td>
+<td>Tool configuration</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-44</td>
+<td>Spawn_agent required parameters: prompt, role</td>
+<td>DESIGN</td>
+<td>orch-impl</td>
+<td>Tool schema</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-45</td>
+<td>Orchestrator does NOT write code itself — delegates to coder agents</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Separation of concerns</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-46</td>
+<td>Retry sub-agent once with error context before reporting failure</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Error handling protocol</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-47</td>
+<td>Re-plan cap: max 2 re-plan cycles before escalating to human</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Engineering limit</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-48</td>
+<td>Sub-agent inner lint loop: &lt;=3 iterations</td>
+<td>DESIGN</td>
+<td>orch-arch</td>
+<td>Matches DES-04</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-49</td>
+<td>Shell block_until_ms: 120000 (2 minutes) example</td>
+<td>DESIGN</td>
+<td>ai-mech</td>
+<td>Tool configuration</td>
+<td>HIGH</td>
+</tr>
+<tr>
+<td>DES-50</td>
+<td>AskQuestion default: allow_multiple = false</td>
+<td>DESIGN</td>
+<td>ai-mech</td>
+<td>Tool configuration</td>
+<td>HIGH</td>
+</tr>
+</tbody>
+</table>
+</div>
+<hr />
+</section>
+<section id="unverifiable-claims">
+<h2>Unverifiable Claims</h2>
+<p>The following types of claims appear in the documentation but cannot be verified against external sources:</p>
+<div class="table-wrap">
+<table>
+<thead>
+<tr>
+<th>Category</th>
+<th>Example</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Claude&#x27;s exact architecture</td>
+<td>&quot;~70B+ parameters, ~80 layers&quot;</td>
+<td>Anthropic has not published Claude&#x27;s exact model card. Numbers are inferred from behavior and open-model analogies</td>
+</tr>
+<tr>
+<td>Quality percentages</td>
+<td>&quot;80-90% of Claude quality&quot;</td>
+<td>No published benchmark compares weak-model orchestrator systems to Claude on coding tasks</td>
+</tr>
+<tr>
+<td>Feedback loop accuracy gains</td>
+<td>&quot;80% -&gt; 90% -&gt; 95% -&gt; 98%&quot;</td>
+<td>Informal product-level estimates; no controlled study published</td>
+</tr>
+<tr>
+<td>Diminishing returns curve</td>
+<td>&quot;Simple: 99%, Medium: 85-90%, Complex: 70-80%, Architecture: 50-60%&quot;</td>
+<td>Experience-based estimates without published benchmark data</td>
+</tr>
+<tr>
+<td>Layer-level walkthrough</td>
+<td>&quot;Layer 20: task class, Layer 40: tool choice, Layer 80: specifics&quot;</td>
+<td>Illustrative; specific layer assignments not validated for any particular model</td>
+</tr>
+<tr>
+<td>Training data estimates</td>
+<td>&quot;~500 examples per tool for fine-tuning&quot;</td>
+<td>Engineering heuristic; optimal number depends on model, task, and data quality</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>These claims are marked <code>UNVERIFIED</code> or <code>LOW</code> confidence in their respective sections. They represent engineering judgment, not established facts. Users should treat them as starting points for experimentation, not ground truth.</p>
+<hr />
+</section>
+<section id="maintaining-this-registry">
+<h2>Maintaining This Registry</h2>
+<p>When documentation is updated:</p>
+<ol>
+<li>Check if new claims are introduced</li>
+<li>Add them to the appropriate section with the next available ID</li>
+<li>Classify type and confidence</li>
+<li>Find a verification source if one exists</li>
+<li>If no source exists, mark <code>UNVERIFIED</code> and note why</li>
+</ol>
+</section>
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="claims.html">Claims Registry</a> · <a href="sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

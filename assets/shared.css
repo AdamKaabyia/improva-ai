@@ -1,0 +1,378 @@
+:root {
+  --bg: #0d1117;
+  --bg-elevated: #161b22;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-muted: #8b949e;
+  --blue: #58a6ff;
+  --green: #3fb950;
+  --orange: #d29922;
+  --red: #f85149;
+  --purple: #a371f7;
+  --nav-height: 3.25rem;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --radius: 10px;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.55;
+  font-size: 15px;
+}
+
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ── Top navigation ── */
+.top-nav {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 1000;
+  min-height: var(--nav-height);
+  background: rgba(13, 17, 23, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 1rem;
+  padding: 0 1rem;
+}
+.top-nav__brand {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.top-nav__brand a { color: var(--text); }
+.top-nav__pages {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  gap: 0.35rem 0.75rem;
+  justify-content: flex-end;
+  font-size: 0.8rem;
+}
+.top-nav__pages a { color: var(--text-muted); padding: 0.2rem 0; }
+.top-nav__pages a:hover { color: var(--blue); text-decoration: none; }
+.top-nav__pages a.active { color: var(--blue); font-weight: 600; }
+@media (max-width: 768px) {
+  .top-nav__pages { font-size: 0.72rem; gap: 0.25rem 0.5rem; }
+}
+
+/* ── In-page section nav (pills) ── */
+.section-nav {
+  position: sticky;
+  top: var(--nav-height);
+  z-index: 900;
+  background: linear-gradient(180deg, var(--bg) 70%, transparent);
+  padding: 0.75rem 1rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.section-nav__inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.section-nav a {
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  transition: border-color 0.2s var(--ease-out), color 0.2s var(--ease-out), background 0.2s var(--ease-out);
+}
+.section-nav a:hover,
+.section-nav a:focus-visible {
+  border-color: var(--blue);
+  color: var(--text);
+  background: var(--bg-elevated);
+  outline: none;
+  text-decoration: none;
+}
+
+/* ── Main content area ── */
+main {
+  padding-top: calc(var(--nav-height) + 0.5rem);
+  max-width: 1200px;
+  margin: 0 auto;
+  padding-left: 1rem;
+  padding-right: 1rem;
+  padding-bottom: 4rem;
+}
+
+/* ── Sections with scroll-reveal ── */
+section {
+  padding: 3rem 0;
+  border-bottom: 1px solid var(--border);
+  opacity: 0;
+  transform: translateY(24px);
+  transition: opacity 0.65s var(--ease-out), transform 0.65s var(--ease-out);
+}
+section.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+section:last-of-type { border-bottom: none; }
+
+/* ── Typography ── */
+h1 {
+  font-size: clamp(1.75rem, 4vw, 2.25rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin: 0 0 0.5rem;
+}
+h2 {
+  font-size: clamp(1.35rem, 3vw, 1.65rem);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  margin: 2.5rem 0 1rem;
+  color: var(--text);
+}
+h3 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin: 2rem 0 0.75rem;
+  color: var(--text);
+}
+h4 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin: 1.5rem 0 0.5rem;
+  color: var(--text);
+}
+.lead {
+  color: var(--text-muted);
+  max-width: 62ch;
+  margin: 0 0 1.5rem;
+}
+
+/* ── Prose styles (for MD-converted pages) ── */
+.prose p {
+  margin: 0 0 1rem;
+  line-height: 1.7;
+}
+.prose ul, .prose ol {
+  padding-left: 1.5rem;
+  margin: 0 0 1rem;
+}
+.prose li {
+  margin-bottom: 0.35rem;
+  line-height: 1.6;
+}
+.prose li > ul, .prose li > ol {
+  margin-top: 0.35rem;
+  margin-bottom: 0;
+}
+.prose strong { color: var(--text); }
+.prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 2.5rem 0;
+}
+.prose blockquote {
+  border-left: 3px solid var(--blue);
+  margin: 0 0 1rem;
+  padding: 0.5rem 1rem;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.prose blockquote p:last-child { margin-bottom: 0; }
+
+/* Inline code */
+.prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0.15em 0.35em;
+}
+
+/* Fenced code blocks */
+.prose pre {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem;
+  overflow-x: auto;
+  margin: 0 0 1.5rem;
+  line-height: 1.5;
+}
+.prose pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+/* ASCII diagrams */
+.prose pre.diagram {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+/* ── Tables ── */
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 0 1.5rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+  margin: 0;
+}
+.prose thead th {
+  background: var(--bg-elevated);
+  font-weight: 600;
+  text-align: left;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 2px solid var(--border);
+  white-space: nowrap;
+}
+.prose tbody td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.prose tbody tr:last-child td { border-bottom: none; }
+.prose tbody tr:hover { background: rgba(88, 166, 255, 0.04); }
+
+/* Standalone table (not inside .table-wrap) */
+.prose table:not(.table-wrap table) {
+  margin: 0 0 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/* ── Definition-style cards ── */
+.card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1rem 1.25rem;
+  margin-bottom: 1rem;
+}
+.card h4 { margin-top: 0; }
+
+/* ── Callout boxes ── */
+.callout {
+  border-left: 3px solid var(--accent-c, var(--blue));
+  background: var(--bg-elevated);
+  padding: 0.65rem 1rem;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  margin-bottom: 1rem;
+}
+.callout-warn { --accent-c: var(--orange); }
+.callout-danger { --accent-c: var(--red); }
+.callout-success { --accent-c: var(--green); }
+.callout-info { --accent-c: var(--blue); }
+
+/* ── Two-column layout ── */
+.two-col {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.5rem;
+}
+@media (min-width: 880px) {
+  .two-col { grid-template-columns: 1fr 1fr; }
+}
+
+/* ── Page layout with TOC sidebar ── */
+.page-with-toc {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2rem;
+}
+@media (min-width: 1024px) {
+  .page-with-toc {
+    grid-template-columns: 1fr 220px;
+  }
+}
+.toc {
+  position: sticky;
+  top: calc(var(--nav-height) + 4rem);
+  max-height: calc(100vh - var(--nav-height) - 5rem);
+  overflow-y: auto;
+  font-size: 0.78rem;
+  scrollbar-width: thin;
+}
+.toc ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.toc li { margin-bottom: 0.4rem; }
+.toc a {
+  color: var(--text-muted);
+  display: block;
+  padding: 0.15rem 0;
+  border-left: 2px solid transparent;
+  padding-left: 0.75rem;
+  transition: color 0.2s, border-color 0.2s;
+}
+.toc a:hover,
+.toc a.active {
+  color: var(--text);
+  border-left-color: var(--blue);
+  text-decoration: none;
+}
+.toc .toc-h3 { padding-left: 1.5rem; font-size: 0.74rem; }
+
+/* ── Footer ── */
+footer {
+  text-align: center;
+  padding: 2rem 1rem;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+/* ── References section ── */
+.references {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem;
+  margin-top: 2rem;
+}
+.references h3 { margin-top: 0; }
+.references ul { padding-left: 1.2rem; }
+.references li {
+  margin-bottom: 0.5rem;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+.references a { font-weight: 600; }
+
+/* ── Utility ── */
+.sr-only {
+  position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+}
+.text-muted { color: var(--text-muted); }
+.text-blue { color: var(--blue); }
+.text-green { color: var(--green); }
+.text-orange { color: var(--orange); }
+.text-red { color: var(--red); }
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}

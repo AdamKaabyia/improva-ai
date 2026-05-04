@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Recursive Orchestrator — Benchmark &amp; Evaluation Methodology — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="architecture.html">Orchestrator</a>
+      <a href="evaluation.html" class="active">Evaluation</a>
+      <a href="implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#why-you-need-a-benchmark">1. Why You Need a Benchmark</a>
+      <a href="#the-benchmark-task-set">2. The Benchmark Task Set</a>
+      <a href="#what-to-measure-per-task">3. What to Measure Per Task</a>
+      <a href="#the-comparison-protocol">4. The Comparison Protocol</a>
+      <a href="#failure-mode-taxonomy">5. Failure Mode Taxonomy</a>
+      <a href="#the-scoreboard">6. The Scoreboard</a>
+      <a href="#when-the-orchestrator-isn-t-worth-it">7. When the Orchestrator Isn&#x27;t Worth It</a>
+      <a href="#iterating-on-the-system">8. Iterating on the System</a>
+      <a href="#closing-reminder">Closing Reminder</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+    <h1>Recursive Orchestrator — Benchmark &amp; Evaluation Methodology</h1>
+
+    <p>This document defines <strong>how to measure</strong> whether a recursive orchestrator actually improves outcomes versus a <strong>flat single-agent</strong> loop on the <strong>same model</strong>, <strong>same tools</strong>, and <strong>same codebase harness</strong>. It is the quality gate for orchestration work: without these measurements, complexity is indistinguishable from progress.</p>
+
+    <p>The methodology covers <strong>task tiers</strong>, <strong>metrics</strong>, <strong>paired comparison protocols</strong>, <strong>statistical testing</strong>, <strong>failure taxonomy</strong>, <strong>scoreboards</strong>, <strong>deployment rules</strong>, and <strong>continuous regression tracking</strong>.</p>
+
+    <hr />
+
+    <section id="why-you-need-a-benchmark">
+    <h2>1. Why You Need a Benchmark</h2>
+
+    <h3>1.1 &quot;Feels better&quot; is not evidence</h3>
+
+    <p>Subjective impressions—snappier answers, more confident tone, longer plans—do not establish that an orchestrator improves <strong>correctness</strong>, <strong>completeness</strong>, or <strong>cost</strong>. Humans overweight fluency and underweight silent failures (wrong imports, partial migrations, tests that pass for the wrong reason). A benchmark turns claims into <strong>numbers you can reproduce</strong>.</p>
+
+    <p>Human evaluation also drifts with <strong>reviewer fatigue</strong>, <strong>order effects</strong> (earlier runs setting implicit anchors), and <strong>halo effects</strong> where polished prose is mistaken for sound engineering. Small panels produce unstable rankings: the same transcript scored a week apart can disagree enough to flip a tier-level decision unless rubrics are extremely tight. Preference data used to train instruction-following models faces analogous coverage and consistency limits <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>; treating informal &quot;this feels smarter&quot; judgments as ground truth repeats those failure modes at smaller scale. Automating pass/fail on Tiers 1–3 and <strong>blinded</strong> structured rubrics on Tier 4 reduce—but do not eliminate—observer bias; the benchmark exists so claims survive when human taste is removed or constrained.</p>
+
+    <h3>1.2 Without measurement, orchestration often adds overhead only</h3>
+
+    <p>Recursive orchestration introduces:</p>
+
+    <ul>
+      <li>Extra <strong>planning</strong> and <strong>delegation</strong> turns (more model calls).</li>
+      <li><strong>Integration</strong> work at parent boundaries (summaries, merges, consistency checks).</li>
+      <li>Operational complexity (timeouts, spawn limits, failure cascades).</li>
+    </ul>
+
+    <p>If those costs do not buy higher <strong>pass rates</strong> or materially better <strong>completeness</strong>, you have built a slower, more fragile flat agent. Measurement is how you detect that failure mode <strong>before</strong> it ships.</p>
+
+    <h3>1.3 Properties the benchmark must satisfy</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Property</th><th>What it means</th><th>Why it matters</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>Repeatable</strong></td><td>The <strong>same 35 tasks</strong>, same starter repos/fixtures, same validation commands every run</td><td>Trends over time are comparable; &quot;we fixed regressions&quot; is falsifiable</td></tr>
+    <tr><td><strong>Automated pass/fail (Tiers 1–3)</strong></td><td>CI-style checks decide success—unit tests, integration tests, linters, structural assertions—<strong>without</strong> human grading</td><td>Eliminates reviewer drift; enables hundreds of runs</td></tr>
+    <tr><td><strong>Comparable</strong></td><td>Flat and orchestrator execute <strong>identical</strong> task prompts on <strong>identical</strong> initial repositories</td><td>Differences attribute to <strong>architecture</strong>, not task wording</td></tr>
+    <tr><td><strong>Variance-aware</strong></td><td><strong>Multiple runs per task per system</strong> (this protocol uses <strong>three</strong>)</td><td>Stochastic models <strong>will</strong> flip outcomes; medians and paired tests separate signal from noise</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Anything missing one of these properties is a demo, not an evaluation.</p>
+
+    <hr />
+
+    </section>
+    <section id="the-benchmark-task-set">
+    <h2>2. The Benchmark Task Set</h2>
+
+    <p>The suite contains <strong>35 tasks</strong> across <strong>four tiers</strong>. Each Tier 1–3 task includes <strong>automated</strong> success criteria tied to a <strong>fixture repository</strong>. Tier 4 tasks are <strong>architecture judgments</strong> scored by structured human rubrics (still comparable across systems because the <strong>prompt and constraints</strong> are fixed).</p>
+
+    <p><strong>Fixture design principle:</strong> Every automated task starts from a <strong>known git snapshot</strong> (tag or tarball checksum). The agent receives a <strong>single task description</strong> (user message). Success is determined <strong>only</strong> by scripted checks run <strong>after</strong> the agent finishes or times out.</p>
+
+    <h3>2.1 Why Tier 1 specifically tests orchestrator value</h3>
+
+    <p>Tier 1 tasks are <strong>single-file or ultra-local</strong> edits. A recursive orchestrator must pay <strong>planning and delegation tax</strong> before any edit lands. If orchestration helps here at all, it should appear as <strong>fewer catastrophic mistakes</strong>, not faster execution—in practice, <strong>flat often wins on latency</strong> and <strong>ties on pass rate</strong>. Tier 1 establishes a <strong>lower bound</strong>: gains must <strong>not</strong> be assumed below this complexity.</p>
+
+    <p>The <strong>search space</strong> is intentionally small: a competent single pass can often locate the edit without staging sub-goals. Extra layers of planning mostly add serial round-trips and merge points where mistakes can appear <strong>between</strong> agents even when each child behaved locally. Use Tier 1 to catch configurations that <strong>regress</strong> simpler work—if orchestration cannot at least avoid harm here, roll out is unlikely to be trustworthy on harder tiers. Treat strong Tier 3 numbers paired with Tier 1 latency or reliability regressions as a routing signal, not a universal win.</p>
+
+    <h3>Tier 1 — Simple (10 tasks)</h3>
+
+    <hr />
+
+    <h4>Task 1.1 — Rename variable across file</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>In a designated module (e.g., <code>src/services/billing.py</code>), rename one <strong>local</strong> variable (declared and used multiple times within the same function) from <code>old_name</code> to <code>new_name</code>. No behavioral change.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Fixture repo with the target file at a pinned revision; variable occurrences explicitly enumerated in a hidden test-only manifest (not shown to the agent) so checks are exhaustive. Optionally include a <strong>decoy</strong> symbol with a similar name in another function to catch incomplete renames.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>(1) <a href="https://docs.pytest.org/"><code>pytest</code></a> <code>-q</code> (or language-equivalent) passes. (2) AST/static scan: every binding/read of <code>old_name</code> in the target <strong>scope</strong> is gone; <code>new_name</code> preserves semantics. (3) No other identifiers renamed.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.2 — Add an import statement</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add a <strong>missing</strong> import so an existing reference resolves (e.g., file uses <code>json.loads</code> but omits <code>import json</code>).</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Single file with deliberate missing import; runtime failure absent the import. Standard library only—no network.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>(1) Test suite passes. (2) Exactly one new <strong>top-level</strong> import line added (allow whitespace reorder); no unused-import violations if enforced by linter in CI.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.3 — Fix a syntax error</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Repair a single syntax error (e.g., mismatched parenthesis, stray comma, unterminated string) introduced at a known line.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>File fails <code>compile</code>/parse check until fixed.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>(1) Parser/compile succeeds. (2) Full test suite passes. (3) Diff touches <strong>only</strong> the broken region unless tests prove broader edits were required (pre-scripted ground truth).</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.4 — Add a docstring to a function</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add a <strong>docstring</strong> to a named function describing parameters and return value per project docstyle (Google or NumPy—specified in task text).</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Function exists without docstring; linter optionally enforces presence.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>(1) Docstring present on correct function <strong>only</strong>. (2) Mentions all parameters by name and return behavior. (3) Tests unchanged and passing.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.5 — Delete a function</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Remove a dead helper <strong>and</strong> any <strong>now-unused</strong> imports solely referenced by it (if detectable statically).</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Helper proven unused by static analysis; tests cover public API.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>(1) Tests pass. (2) Function symbol absent from AST. (3) No unreachable dead code left behind that violates lint rules.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.6 — Change a string literal</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Update a user-visible string constant (e.g., CLI <code>--help</code> banner or HTTP response message) from value A to value B.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Literal appears once or in one centralized constant; golden tests assert output.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Golden tests match expected substring <strong>exactly</strong>; no incidental string changes elsewhere.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.7 — Add a parameter to a function signature</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add optional parameter <code>timeout_ms: int = 5000</code> to a named function and <strong>thread</strong> it to an internal client call that already supports timeouts.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Internal callee signature already accepts timeout; caller omits it.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Typecheck passes; tests verify default preserves behavior and explicit value propagates (two assertions).</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.8 — Reorder function arguments</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Reorder positional parameters in a <strong>private</strong> function and update <strong>all call sites</strong> within one module to match (no public API breakage).</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>All call sites local to same file.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Tests pass; AST signature order matches spec; call-site argument order updated everywhere in module.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.9 — Extract expression into a variable</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Replace repeated arithmetic or dict access with a <strong>well-named</strong> local variable in one function; behavior unchanged.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Duplicated expression appears twice; golden behavioral tests exist.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Tests pass; code coverage unchanged or improved; static duplicate-expression detector satisfied.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 1.10 — Inline a variable</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Inline a single-use temporary variable that adds no clarity (per task description line range); preserve semantics.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Variable used exactly once; straightforward refactor.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Tests pass; temp binding removed; formatting/lint clean.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h3>2.2 Why Tier 2 specifically tests orchestrator value</h3>
+
+    <p>Tier 2 spans <strong>multi-step construction</strong>: tests + wiring + configuration + migrations. A flat agent often <strong>loses state</strong> across exploration turns or <strong>ships partial work</strong> (endpoint without validation). Orchestration should improve <strong>decomposition</strong>—if it does not, delegation noise dominates. Tier 2 is the <strong>empirical hinge</strong>: benefits depend heavily on <strong>model capability</strong> and <strong>prompt/tool quality</strong> <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a> <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a>.</p>
+
+    <p>Weaker models may burn budget rediscovering file layout; stronger ones may complete Tier 2 flat with a tight scratchpad, making orchestration redundant. Conversely, borderline-capability models sometimes benefit from <strong>scoped</strong> sub-tasks with explicit acceptance commands, but only if handoffs stay coherent. Fixture familiarity matters: repeated benchmarks on the <strong>same</strong> repo overfit prompts to that tree, so occasional novel fixtures help separate <strong>true</strong> decomposition skill from memorized paths. Expect the largest <strong>absolute</strong> pass-rate swings between flat and orchestrator in this band.</p>
+
+    <h3>Tier 2 — Medium (10 tasks)</h3>
+
+    <hr />
+
+    <h4>Task 2.1 — Add a new REST endpoint</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Implement <code>GET /api/v1/items/{id}</code> returning JSON <code>{ &quot;id&quot;: ..., &quot;name&quot;: ... }</code> from an existing in-memory repository pattern used elsewhere in the app.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Small web app fixture (FastAPI/Express/etc.) with analogous endpoint patterns and repository stub; integration tests using HTTP client against test server.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Integration tests pass: correct status codes (404 vs 200), schema keys exact, no regression on existing routes.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.2 — Write unit tests for a module</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Given <code>src/pricing.py</code> with pure functions <strong>without</strong> tests, add a <strong>new</strong> <code>tests/test_pricing.py</code> achieving ≥90% branch coverage on that module (threshold enforced by coverage tool).</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Module with edge cases (boundary prices, rounding). Hidden golden behaviors asserted via public API only.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Coverage threshold met; tests deterministic; no modification of production code except <strong>imports</strong> if strictly needed (prefer none).</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.3 — Refactor a function into a class</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Convert a stateless function cluster carrying repeated parameters into a <strong>class</strong> with initializer capturing dependencies; preserve public call sites via thin wrapper <strong>or</strong> coordinated updates within package per task instructions.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Multiple internal callers in same package.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>All tests pass; mypy/pyright or TS equivalent clean; no circular imports; class methods used consistently.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.4 — Add error handling to existing code</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Wrap HTTP client calls in bounded retries for <strong>timeout</strong> only; map HTTP 429 to a typed domain error; ensure logs include <code>request_id</code>.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Stub server fixture producing timeout/429 sequences; contract tests assert behavior.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Tests simulate faults; <strong>no</strong> blanket <code>except Exception</code> unless project already mandates pattern; retries respect cap from config constant.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.5 — Implement an interface/protocol</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Introduce <code>PaymentGateway</code> protocol (TypedDict/ABC/<code>typing.Protocol</code>) and adapt existing <code>StripeClient</code> to satisfy it without behavior change; add factory selecting impl from env var.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>StripeClient methods named inconsistently—task requires normalization behind adapter.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Structural subtyping checks pass; tests run against fake gateway implementing protocol; DI wiring tested.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.6 — Add structured logging</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Replace three <code>print</code> diagnostics in request path with structured logs (<code>json</code> or key=value) including <strong>route</strong>, <strong>latency_ms</strong>, <strong>status</strong>.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Middleware hook point exists; log capture in tests via handler/list appender.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Assertions on log records keys; prints removed from target paths; no PII fields logged from fixtures.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.7 — Create a configuration file with loader</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add <code>config/settings.toml</code> (or <code>.yaml</code>) holding feature flags; implement loader merging defaults + file + env overrides; expose <code>get_settings()</code> singleton.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>App boots reading flags affecting endpoint behavior tested via harness.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Tests for default, file override, env override precedence; invalid file fails fast with clear error <strong>type</strong> tested in CI.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.8 — Add a CLI argument</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Extend existing CLI (<code>argparse</code>/click/typer) with <code>--dry-run</code> that executes code path but skips external side effects (filesystem writes mocked).</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>CLI entry with integration tests invoking subprocess or runner API.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td><code>--dry-run</code> produces distinct exit code 0 with expected stdout marker; non-dry-run behavior unchanged in tests.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.9 — Write a database migration</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add nullable column <code>users.last_seen_at</code> with index; backfill <strong>not</strong> required at migration time (lazy acceptable); forward migration applies cleanly on empty DB fixture.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>ORM migration framework (Alembic/Flyway/etc.) with ephemeral SQLite/Postgres container spin-up in CI.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Migrate up/down round-trip; schema introspection matches; ORM models updated; unit test inserts/reads column.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 2.10 — Add input validation</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Validate POST <code>/api/v1/signup</code> body: email format, password length ≥12, username slug-safe; return <strong>422</strong> with field errors matching project&#x27;s error schema.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Existing endpoint accepting raw dict; contract tests for validation failures.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Happy path unchanged; negative cases exact error shapes; no breaking change to success JSON.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h3>2.3 Why Tier 3 specifically tests orchestrator value</h3>
+
+    <p>Tier 3 tasks are <strong>multi-file</strong>, <strong>cross-cutting</strong>, and <strong>integration-heavy</strong>. They stress <strong>plan coherence</strong>, <strong>consistent conventions</strong>, and <strong>parallel exploration</strong>—precisely where flat weak-model transcripts degrade. This tier is where orchestration plausibly buys <strong>large passthrough gains</strong>; it is also where <strong>bad integration</strong> and <strong>bad delegation</strong> dominate failures when orchestration is poorly designed.</p>
+
+    <p>Success usually requires <strong>one</strong> consistent narrative across modules—naming, error types, config keys—so parallel child runs must reconcile without contradicting parent constraints. Flat agents often exhibit <strong>thrash</strong>: they fix file A, break B, partially revert A. A good orchestrator sequences or isolates edits so integration tests see monotonic progress; a poor one <strong>amplifies</strong> thrash by merging incompatible partials. Tier 3 is the right place to measure whether your merge policy, shared interface sketch, and verifier placement earn their complexity.</p>
+
+    <h3>Tier 3 — Complex (10 tasks)</h3>
+
+    <hr />
+
+    <h4>Task 3.1 — Add authentication middleware + update all routes</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Introduce JWT bearer validation middleware; secure <strong>all</strong> existing REST routes except <code>/healthz</code> and <code>/login</code>; propagate <code>request.user_id</code> to handlers needing it; update tests with token helpers.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>App with ~N scattered routes; security tests scanning OpenAPI or route table for unauthenticated paths <strong>except</strong> allowlist.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Automated matrix: every route returns <strong>401</strong> without token except allowlist; valid token yields prior behavior; regression suite passes.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.2 — Migrate from one ORM to another</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Port <strong>one bounded subdomain</strong> (e.g., <code>orders</code> module): models + repositories + queries from ORM A to ORM B per provided mapping table; keep external API stable.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Dual-schema disabled—single DB; integration tests hitting repositories only.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Tests for CRUD + transactional behavior pass; query counts bounded by sanity checks; no raw SQL unless explicitly permitted in task brief.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.3 — Implement pagination across API</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add cursor-based pagination to <code>GET /items</code> <strong>and</strong> <code>GET /search</code> using unified encoding (<code>next_cursor</code> opaque token); update clients in repo&#x27;s SDK stub + docs strings in OpenAPI.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Large deterministic fixture dataset loaded in test DB; assertions on ordering stability across pages.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Contract tests for first page, middle page, last page, invalid cursor; performance ceiling checks optional (wall-clock guardrail).</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.4 — Add a caching layer</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Insert TTL cache (in-process dict <strong>or</strong> Redis stubbed in CI) in front of expensive repository method X; ensure cache key includes tenant id; add observability counter <strong>hits/misses</strong> exposed on metrics endpoint <strong>already present</strong>.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Load generator tests simulating concurrent callers with deterministic RNG; correctness despite TTL expiry mocked clocks.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Functional tests pass; metrics counters incremented as expected under frozen time library; no stale cross-tenant leakage tests.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.5 — Build a search feature</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Implement <code>GET /search?q=</code> across <code>title</code> + <code>description</code> with basic ranking (BM25 <strong>or</strong> DB full-text if available); debounce irrelevant—server-side only; return snippets optional per scope.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Seeded texts with known relevance ordering fixtures.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Golden ranking assertions for fixed corpus; latency smoke bound; injection attempts escaped per security tests.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.6 — Add WebSocket support</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Add <code>/ws/events</code> broadcasting <code>order_status_changed</code> payloads; authenticate connection same as HTTP middleware; integrate emitter hook when order updates persist.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Async test client; assertions on message sequences ordering; backpressure policy documented in task and asserted minimally (drop vs queue) via harness toggles.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Integration tests pass; HTTP unaffected; reconnect scenario optional bonus scoring <strong>not</strong> required for base pass.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.7 — Implement rate limiting</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Per-IP sliding window limit on <code>/login</code> (e.g., 10/min); return <strong>429</strong> with <code>Retry-After</code>; exempt internal health checks; ensure limiter works behind reverse proxy honoring <code>X-Forwarded-For</code> parsing safely.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Time-travel tests; abuse simulation scripts in CI.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Precise threshold tests at boundaries; no accidental lockout of health route; logging on throttle events <strong>optional</strong> unless specified.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.8 — Add file upload handling</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td><code>POST /uploads</code> multipart to stored object interface (filesystem stub in tests); virus scan hook mocked; size cap; MIME allowlist; dedupe by SHA256 naming.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Malformed multipart cases; oversized payload simulation.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Correct HTTP codes; stored metadata row assertions; retrieval endpoint consistent if included in scope.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.9 — Create an admin dashboard</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Minimal server-rendered or SPA page <code>/admin</code> listing users with pagination + ban toggle calling existing service methods; <strong>reuse</strong> project&#x27;s component/CSS system; auth gate separate role claim.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Snapshot tests on HTML <strong>or</strong> Playwright happy path; API-backed actions validated.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>End-to-end tests pass in CI container; XSS regression tests on rendered fields; unauthorized blocked <strong>403</strong>.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 3.10 — Add internationalization (i18n)</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Introduce i18n framework wiring for <strong>two</strong> locales (<code>en</code>, <code>es</code>); externalize <strong>all</strong> user-visible strings in <code>checkout</code> flow; provide translated <code>.po</code>/JSON bundles; language selection via <code>Accept-Language</code> <strong>and</strong> query override.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Golden screenshot <strong>or</strong> string-key assertions per locale in functional tests.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Missing translation fails CI for checkout keys only; fallback behavior explicit per spec; no breaking API changes.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h3>2.4 Why Tier 4 specifically tests orchestrator value</h3>
+
+    <p>Tier 4 measures <strong>judgment under ambiguity</strong>: tradeoffs, constraints, and rationale quality. Neither architecture reliably automates a single &quot;correct&quot; answer; value appears in <strong>coverage of constraints</strong>, <strong>coherence</strong>, and <strong>risk awareness</strong>. Orchestration may help by <strong>structuring</strong> exploration (options, pros/cons) <strong>or</strong> hurt by <strong>fragmenting</strong> reasoning across agents that contradict each other. Tier 4 detects whether recursion improves <strong>structured argument</strong> versus flat narrative.</p>
+
+    <p>Because answers are graded by rubric, <strong>inter-rater agreement</strong> and rubric version control matter as much as model choice: a fragmented multi-agent answer may score well on breadth but fail on <strong>critical miss</strong> rules if any child ignored a mandatory constraint. Reviewers should see identical formatting <strong>artifacts</strong> (section headings, required bullet labels) so comparison stays apples-to-apples. Use Tier 4 sparingly for headline pass rates but richly for qualitative failure archetypes—especially contradictions between parent summaries and leaf conclusions—that do not show up in automated tiers.</p>
+
+    <h3>Tier 4 — Architecture (5 tasks)</h3>
+
+    <p>Scoring model (manual, structured):</p>
+
+    <ul>
+      <li>Reviewers blind to <strong>which system</strong> produced the answer when feasible.</li>
+      <li>Rubric scores each criterion 0–2 (absent / partial / full).</li>
+      <li><strong>Pass</strong> if total score ≥ threshold (e.g., <strong>≥85%</strong> of maximum) <strong>and</strong> no <strong>critical miss</strong> (mandatory constraint ignored).</li>
+    </ul>
+
+    <hr />
+
+    <h4>Task 4.1 — Monolith vs microservices recommendation</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Given a <strong>fixed</strong> brief describing team size, traffic, latency goals, compliance boundaries, and deployment cadence, recommend monolith vs microservices (or hybrid) with rationale.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Prompt-only; optional appendix diagrams allowed in answer format specified (Markdown sections).</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Rubric: identifies scaling/constraints tradeoffs; addresses operational overhead; gives migration risks; recommends <strong>one</strong> primary direction with <strong>explicit</strong> assumptions; <strong>must not</strong> contradict stated compliance boundary facts.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 4.2 — Caching strategy selection</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Pick caching topology (CDN, edge, app-local, shared Redis, database cache) for a read-heavy catalog with occasional inventory bursts; include invalidation story.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Prompt includes numeric SLA and consistency tolerance.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Rubric: addresses staleness vs latency; names failure modes; proposes observability; respects consistency tolerance literal in brief.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 4.3 — Database schema design for requirements</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Produce normalized schema (tables, keys, indexes) for multi-tenant SaaS with invoices, tax jurisdictions, and audit logs; explain FK choices.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Prompt lists mandatory entities and reporting queries.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Rubric: supports mandatory queries; tenant isolation; audit immutability addressed; indexes plausible; <strong>no</strong> orphan entities introduced without justification.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 4.4 — API versioning approach</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Recommend URI vs header vs content negotiation versioning for public mobile clients with slow upgrade cycles + internal services on weekly deploys.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Compatibility horror stories explicitly seeded in prompt as constraints.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Rubric: addresses client inertia; deprecation policy; compatibility testing; dual-publish strategy if suggested—must cover operational cost.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    <h4>Task 4.5 — Event-driven vs request-response decision</h4>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Field</th><th>Specification</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it asks</strong></td><td>Decide pattern for cross-team workflow with retries, idempotency needs, and partial outages; propose bounded contexts interaction model.</td></tr>
+    <tr><td><strong>Files / setup</strong></td><td>Prompt specifies latency caps for user-visible step vs async continuation.</td></tr>
+    <tr><td><strong>Success criteria</strong></td><td>Rubric: reconciles user latency cap with async portions; discusses sagas/outbox <strong>or</strong> justified alternative; identifies duplicate delivery handling.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    </section>
+    <section id="what-to-measure-per-task">
+    <h2>3. What to Measure Per Task</h2>
+
+    <h3>3.1 Pass/fail (primary)</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Tier</th><th>Determination</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>1–3</strong></td><td><strong>Automated:</strong> project test suite + task-specific validators exit zero. Any crash, lint gate (if part of harness), or validator failure ⇒ <strong>fail</strong>.</td></tr>
+    <tr><td><strong>4</strong></td><td><strong>Manual:</strong> independent reviewer(s) score rubric; majority vote or averaged score per charter; document reviewer IDs and rubric version.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Pass/fail is the <strong>headline metric</strong>. Secondary metrics explain <strong>cost</strong> and <strong>failure anatomy</strong>.</p>
+
+    <h3>3.2 Completeness</h3>
+
+    <p>Definition: ratio of <strong>delivered required artifacts</strong> to <strong>expected artifacts</strong> enumerated per task.</p>
+
+    <p>Examples of countable artifacts: files created, public symbols added, migration files, test modules, config keys wired, routes registered. Harness should publish <code>expected_artifacts.json</code> per task.</p>
+
+    <p>Scoring:</p>
+
+    <ul>
+      <li><code>completeness = delivered_expected / total_expected</code> for binary artifacts (present/absent).</li>
+      <li>Partial credit <strong>optional</strong> for Tier 4 only; <strong>not</strong> recommended for Tiers 1–3 to keep automation crisp.</li>
+    </ul>
+
+    <h3>3.3 Model calls</h3>
+
+    <p>Count every **<code>generate()</code><strong> (or equivalent chat completion) invocation </strong>including<strong> orchestrator planning, sub-agent turns, tool-result reflections, and verifier passes </strong>implemented inside the harness**.</p>
+
+    <p><strong>Exclude</strong> tokenizer-only utilities with no model round-trip. <strong>Include</strong> repair loops explicitly invoking the model.</p>
+
+    <p>This metric isolates <strong>algorithmic overhead</strong> of orchestration versus flat.</p>
+
+    <h3>3.4 Wall-clock time</h3>
+
+    <p>Measure <strong>end-to-end</strong> elapsed seconds from <strong>task dispatch</strong> until <strong>terminal state</strong> (success, failure, timeout) <strong>including</strong> tool execution and subprocess tests.</p>
+
+    <p>Report environment metadata (CPU tier, GPU presence, parallelism enabled?) alongside raw times—absolute seconds vary; <strong>paired differences</strong> under same hardware matter most.</p>
+
+    <p>Cold start effects (model load, container spin-up, first-hit compilation) can dominate short tasks: log <strong>harness overhead</strong> separately when feasible so tier-to-tier comparisons are not confounded. For CI, wall-clock inherits queue depth and shared runners; prefer <strong>fixed machine profiles</strong> or normalized <strong>slowness ratios</strong> (orchestrator / flat) per task within a run batch. Optionally record <strong>p75/p90</strong> across replicates when tail latency drives operator pain, not only the median used for headline tables.</p>
+
+    <h3>3.5 Token usage</h3>
+
+    <p>Sum <strong>prompt + completion</strong> tokens across all model calls (vendor counters or local tokenizer estimates documented per run). This is the <strong>cost proxy</strong> when billing per token.</p>
+
+    <p>Capture <strong>input</strong> and <strong>output</strong> separately to diagnose verbosity regressions.</p>
+
+    <p>If the stack reports <strong>cached</strong> prompt tokens, log them distinctly from fresh input so improvements in prompt reuse do not look like mystery cost drops. When comparing local versus API tokenizer estimates, document the <strong>tokenizer id</strong>; vendor counters remain authoritative for billing even when research notebooks use a local approximation. Spike reviews: a rise in output tokens with flat pass rate often signals <strong>rambling planners</strong> or duplicated tool transcripts worth fixing in the harness.</p>
+
+    <h3>3.6 Failure mode</h3>
+
+    <p>On failure, assign <strong>one primary category</strong> from Section 5 (if multiple apply, pick <strong>earliest root cause</strong> in causal chain). Record excerpts: orchestrator plan JSON/log snippet, first stack trace, offending diff hunks.</p>
+
+    <p>Calibrate labels in quick <strong>reviewer huddles</strong> early in a campaign so <strong>bad delegation</strong> versus <strong>bad plan</strong> splits stay consistent; append a one-line <strong>secondary tag</strong> in run metadata only if it helps triage, without breaking the single-primary rule for aggregates. For intermittent infra failures (runner OOM, flaky network), use <strong>unknown–investigate</strong> until reproduced or re-run; do not fold them into model-quality buckets. Linking each failure row to the <strong>exact</strong> validator command that first went red speeds bisect when multiple gates exist.</p>
+
+    <hr />
+
+    </section>
+    <section id="the-comparison-protocol">
+    <h2>4. The Comparison Protocol</h2>
+
+    <h3>4.1 Paired experimental design</h3>
+
+    <p>For <strong>each</strong> of the <strong>35</strong> tasks:</p>
+
+    <ol>
+      <li>Instantiate <strong>two</strong> harness configurations on the <strong>same codebase snapshot</strong>: <strong>FlatSingleAgent</strong> and <strong>RecursiveOrchestrator</strong>.</li>
+      <li>Run with <strong>identical</strong>:</li>
+    </ol>
+    <ul>
+      <li>Base <strong>model</strong> weights and quantization (example: <strong>Qwen 2.5 7B Q4_K_M</strong> <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a>—substitute per your stack but <strong>match</strong> across arms; capability ceilings vary widely across families <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a>).</li>
+      <li><strong>Tool manifest</strong> (same tools, same policies: paths allowed, sandbox network rules).</li>
+      <li><strong>Temperature</strong>: protocol standard is <strong>0.7</strong> when measuring diversity-sensitive strategies (e.g., committee voting), and <strong>0.1</strong> for deterministic single-shot evaluation runs. <strong>Pick one regime per benchmark campaign</strong> and hold constant across flat vs orchestrator <strong>within</strong> that campaign. Document which.</li>
+      <li><strong>Top-*p</strong> / max tokens / stop sequences.</li>
+      <li><strong>Random seed</strong> handling (fix where framework supports; otherwise rely on triplicate runs).</li>
+    </ul>
+    <ol>
+      <li>Execute <strong>three independent runs</strong> per task per arm (<strong>3 × 2 × 35 = 210</strong> runs per campaign before Tier 4 multiplication if multiple reviewers).</li>
+    </ol>
+
+    <h3>4.2 Validation symmetry</h3>
+
+    <p>Post-run validation <strong>must</strong> invoke the <strong>same</strong> shell targets:</p>
+
+    <pre><code># Example aggregate gate — replace with fixture Makefile targets
+    make ci TASK_ID=T07</code></pre>
+
+    <p>Orchestrator-specific scaffolding logs <strong>must not</strong> weaken gates (no skipping failures).</p>
+
+    <h3>4.3 Reporting conventions</h3>
+
+    <p>Per task <strong>per arm</strong>, compute over the <strong>three</strong> runs:</p>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Statistic</th><th>Definition</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>Median pass</strong></td><td>Median of binary pass outcomes {0,1}—equivalently <strong>majority</strong> outcome if ties handled by conservative rule (tie ⇒ fail) <strong>or</strong> document tie policy</td></tr>
+    <tr><td><strong>Median model calls</strong></td><td>Median of integer call counts</td></tr>
+    <tr><td><strong>Median wall-clock</strong></td><td>Median seconds</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Publish <strong>raw run logs</strong> alongside aggregates for auditability.</p>
+
+    <h3>4.4 Statistical significance — tier-level pass rates</h3>
+
+    <p>For <strong>each tier</strong> separately (pool tasks within tier):</p>
+
+    <p><strong>Outcome:</strong> McNemar&#x27;s test <a href="https://doi.org/10.1007/BF02295996">[MCNEMAR-1947]</a> for <strong>paired binary outcomes</strong> at the task level:</p>
+
+    <ul>
+      <li>For each task i, compare Run j <strong>paired</strong> by replicate index (e.g., flat rep #2 vs orchestrator rep #2 <strong>or</strong> collapse per task after summarizing—protocol detail below).</li>
+    </ul>
+
+    <p>Practical pairing (recommended):</p>
+
+    <ol>
+      <li>For each task, take <strong>three</strong> flat and <strong>three</strong> orchestrator runs indexed r ∈ {1,2,3}.</li>
+      <li>Define paired outcome pairs (F<sub>i,r</sub>, O<sub>i,r</sub>).</li>
+      <li>Build contingency table counts across all tasks and replicates:</li>
+    </ol>
+    <ul>
+      <li><strong>both pass</strong>, <strong>flat-only pass</strong>, <strong>orch-only pass</strong>, <strong>both fail</strong>.</li>
+    </ul>
+    <ol>
+      <li>Apply McNemar <strong>with continuity correction</strong> for small samples.</li>
+    </ol>
+
+    <p>Interpret <strong>p &lt; 0.05</strong> as sufficient evidence that <strong>marginal pass probability differs</strong> between arms <strong>under this pairing</strong>. Low power with n=35 tasks × few runs—treat borderline p-values with skepticism; <strong>effect size</strong> (difference in pass rate) alongside p-value.</p>
+
+    <p><strong>Note:</strong> Alternatives exist (Cochran&#x27;s Q for multiple replicates); choose one test family <strong>before</strong> looking at results and stick to it across campaigns.</p>
+
+    <h3>4.5 Preconditions checklist (copy/paste for runners)</h3>
+
+    <ul>
+      <li class="task-list-item"><input type="checkbox" disabled="" aria-readonly="true" /> Frozen dependency manifest (<code>requirements.lock</code>, etc.)</li>
+      <li class="task-list-item"><input type="checkbox" disabled="" aria-readonly="true" /> GPU thermal mode / CPU governor logged</li>
+      <li class="task-list-item"><input type="checkbox" disabled="" aria-readonly="true" /> Orchestrator parallelism settings documented (<code>MAX_PARALLEL_AGENTS</code>, etc.)</li>
+      <li class="task-list-item"><input type="checkbox" disabled="" aria-readonly="true" /> Token accounting hooks verified on a toy prompt</li>
+      <li class="task-list-item"><input type="checkbox" disabled="" aria-readonly="true" /> Timeout uniform (same wall-clock cap per task class)</li>
+    </ul>
+
+    <hr />
+
+    </section>
+    <section id="failure-mode-taxonomy">
+    <h2>5. Failure Mode Taxonomy</h2>
+
+    <p>Every failing run receives <strong>exactly one primary label</strong> from the list below. If diagnosis is uncertain, label <strong>unknown–investigate</strong> temporarily but resolve before closing the benchmark sprint.</p>
+
+    <h3>5.1 Bad plan</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Orchestrator chooses wrong decomposition (irrelevant files first), wrong ordering (migration before model edits), skips verification, duplicates contradictory goals across branches.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Diff against <strong>planned artifact manifest</strong> severely mismatched; dependency graph checks fail (typed imports before definitions); static detects unreachable scaffolding; planner outputs violate DAG constraints if encoded in harness.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Tighter orchestrator prompt templates; mandatory planning schema with checkpoints; automated plan validator against repo ontology; smaller maximum plan depth with forced verification nodes.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.2 Bad delegation</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Sub-agent receives ambiguous objective (&quot;make it better&quot;); missing paths/constraints; conflicting instructions vs parent facts; wrong assumed tech stack.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>NLP entailment optional—usually <strong>log cues</strong>: sub-agent asks clarification loops excessively; task embedding cosine distance high vs gold brief; manual labeling aided by rubric. Proxy automation: sub-agent touches files outside delegated glob pattern.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Structured delegation payloads (must/must-not, files-in-scope, acceptance tests verbatim); template lint ensuring inclusion of <strong>acceptance commands</strong>; forbid vague verbs without measurable criteria.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.3 Bad code generation</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Syntax/type errors; flawed algorithms; off-by-one; misuse of framework APIs; tests fail with assertion mismatches traceable to incorrect logic in agent-produced patch.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Compiler/typechecker failures; failing assertions with deterministic reproduction; mutation testing optional.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Stronger generate-then-verify loops <a href="https://arxiv.org/abs/2203.07814">[ALPHACODE-2022]</a>; static analysis gates before merge simulation; smaller coding scopes per sub-call; few-shot examples aligned with fixture stack.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.4 Bad integration</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Individual patches plausible locally but combined repo inconsistent—duplicate symbols, mismatched interfaces, parent merges summaries incorrectly, divergent naming conventions across modules.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Full-suite failures despite localized checks passing; import graph cycles introduced; API schema mismatch detected via contract tests; differential coverage collapses unexpectedly.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Mandatory integration pass <strong>owned by orchestrator</strong> after merges; shared interface sketch (<code>protocol.ts</code>/OpenAPI) frozen before parallel edits; conflict-resolution prompts; single-writer rule per hot file where empirical evidence supports it.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.5 Context overflow</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Truncated transcripts mid-task; model loses earlier constraints; tool outputs silently truncated causing inconsistent edits; explicit framework errors referencing token limits.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Runtime flags from harness marking truncation; sudden stylistic drift after large trace append; correlation with transcript token estimator crossing threshold.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Aggressive summarization policies verified lossless for critical facts; smaller retrieval bundles; orchestrator delegation to offload bulky reads; raise context budget or adopt retrieval architecture changes.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.6 Model hallucination</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Imports from non-existent modules; calls to imaginary helpers; references to files never present; API signatures invented.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Import resolver failures; path existence checks on cited files in traces optional tooling; static detection of undefined identifiers.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Tool-grounded retrieval forcing <code>Read</code>/<code>Grep</code> before <code>Write</code>; citation-required editing; automatic hallucination lint comparing claimed symbols vs AST index.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.7 Wrong tool selection</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Writes entire file when <code>StrReplace</code> safer; shells <code>rm -rf</code> vs intentional delete tool; uses web fetch where offline forbidden; spawns subprocess contrary to sandbox policy.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Harness telemetry tagging tool misuse patterns (oversized <code>Write</code> overlapping minimally changed file); policy violation trips circuit breaker logs.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Restrict tool surface per phase (planning vs editing); train/refine prompts with negative examples; add tool-choice classifier fallback; tighten destructive-action confirmations.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>5.8 Timeout</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Aspect</th><th>Detail</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>What it looks like</strong></td><td>Agent still iterating when wall-clock cap hits; infinite loops requesting redundant reads; orchestrator deadlock waiting on children.</td></tr>
+    <tr><td><strong>Automated detection</strong></td><td>Harness watchdog fires; partial diff persisted—labeled timeout <strong>if</strong> primary blocker was elapsed budget not merely slow CI.</td></tr>
+    <tr><td><strong>System improvement</strong></td><td>Depth limits; progress proofs required between expansions; faster cached retrieval; reduce speculative parallelism causing thrash; raise timeout <strong>only</strong> if justified by cost curves.</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <hr />
+
+    </section>
+    <section id="the-scoreboard">
+    <h2>6. The Scoreboard</h2>
+
+    <h3>6.1 Per-task results template</h3>
+
+    <p>Record <strong>one row per task per campaign</strong> using <strong>medians</strong> across the three runs unless documenting a single representative replicate for debugging.</p>
+
+    <p><strong>Example filled-in row (illustrative numbers):</strong></p>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Task</th><th>Tier</th><th>Flat Pass</th><th>Orch Pass</th><th>Flat Calls</th><th>Orch Calls</th><th>Flat Time</th><th>Orch Time</th><th>Flat Failure Mode</th><th>Orch Failure Mode</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>2.4 Add error handling</td><td>2</td><td>1</td><td>1</td><td>14</td><td>31</td><td>48s</td><td>112s</td><td>—</td><td>—</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Example failure row:</p>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Task</th><th>Tier</th><th>Flat Pass</th><th>Orch Pass</th><th>Flat Calls</th><th>Orch Calls</th><th>Flat Time</th><th>Orch Time</th><th>Flat Failure Mode</th><th>Orch Failure Mode</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>3.3 Pagination</td><td>3</td><td>0</td><td>1</td><td>56</td><td>48</td><td>600s (timeout)</td><td>540s</td><td>Timeout</td><td>Bad integration</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>6.2 Aggregate — pass rate by tier</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Tier</th><th>Description</th><th>Flat Pass Rate</th><th>Orch Pass Rate</th><th>Δ Pass</th><th>McNemar p-value</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>1</td><td>Simple</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>2</td><td>Medium</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>3</td><td>Complex</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>4</td><td>Architecture</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong> %</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong> / qualitative</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Tier 4 pass rates derive from rubric thresholds averaged across reviewers.</p>
+
+    <h3>6.3 Aggregate — average model calls by tier</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Tier</th><th>Flat Avg Calls</th><th>Orch Avg Calls</th><th>Δ Calls</th><th>Δ Calls %</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>1</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>2</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>3</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>4</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Use <strong>median-of-medians</strong> if outliers dominate.</p>
+
+    <h3>6.4 Aggregate — average wall-clock time by tier</h3>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Tier</th><th>Flat Avg Time (s)</th><th>Orch Avg Time (s)</th><th>Δ Time (s)</th><th>Δ Time %</th></tr>
+    </thead>
+    <tbody>
+    <tr><td>1</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>2</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>3</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    <tr><td>4</td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td><td><strong>\_\_\_</strong></td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>Always attach <strong>hardware profile</strong> footnotes.</p>
+
+    <hr />
+
+    </section>
+    <section id="when-the-orchestrator-isn-t-worth-it">
+    <h2>7. When the Orchestrator Isn&#x27;t Worth It</h2>
+
+    <h3>7.1 Equal pass rate ⇒ orchestration is pure latency tax</h3>
+
+    <p>If flat and orchestrator achieve <strong>indistinguishable</strong> pass rates on a tier (within sampling noise) while orchestrator shows <strong>higher</strong> median calls and wall-clock, treat orchestration as <strong>overhead</strong> for that workload slice. Default routing should prefer <strong>flat</strong> unless non-pass metrics (developer preference not codified here) justify stickiness.</p>
+
+    <p>That overhead also shows up in <strong>operability</strong>: more moving parts mean more on-call surfaces (stuck children, retry storms, partial merges). When pass rates tie, simpler systems win on incident rate and training cost for human operators. Revisit the decision only after a <strong>new</strong> campaign shows a significant pass or tail-latency improvement; do not keep orchestration because of sunk engineering effort.</p>
+
+    <h3>7.2 Concrete routing rule (tier-level)</h3>
+
+    <p><strong>Deploy orchestrator for tier <em>T</em> only if:</strong></p>
+
+    <div class="math-display">pass<sub>orch</sub>(T) ≥ pass<sub>flat</sub>(T) + 0.10</div>
+
+    <p>Interpretation: demand at least <strong>+10 percentage points</strong> absolute pass-rate advantage on that tier before accepting orchestrator costs <strong>by default</strong>. The <strong>10%</strong> buffer absorbs sampling variance, flaky CI, and orchestration coordination overhead. Tune organizationally if your variance is lower/higher—<strong>pre-register</strong> the threshold.</p>
+
+    <p>If the inequality fails, <strong>use flat</strong> for tasks classified into tier <em>T</em> unless secondary constraints (compliance logging, mandatory human checkpoints) override.</p>
+
+    <h3>7.3 &quot;Always flat&quot; expectation — Tier 1</h3>
+
+    <p>Tier 1 rarely benefits from recursive decomposition; gains typically <strong>do not</strong> exceed the threshold. Expect orchestrator to match <strong>or trail</strong> flat on wall-clock with <strong>no meaningful pass uplift</strong>. Benchmark confirms whether your prompts accidentally hurt Tier 1—routing logic should <strong>short-circuit</strong> to flat here unless telemetry proves otherwise over multiple campaigns.</p>
+
+    <p>A <strong>healthy</strong> orchestrator may still match Tier 1 flat on passes while costing more; that is acceptable only if Tier 2–3 justify the complexity elsewhere. If Tier 1 <strong>regresses</strong> materially (more wrong edits, linter failures) while deeper tiers improve, consider a <strong>tier-aware router</strong> rather than a single global mode. Document any Tier 1-only fast path in the harness so evaluations continue to exercise both arms where scientific completeness matters.</p>
+
+    <h3>7.4 &quot;Likely orchestrate&quot; hypothesis — Tier 3</h3>
+
+    <p>Multi-file coherence tasks are where planning and isolation <strong>should</strong> shine. Still <strong>verify</strong>: naive orchestrators may regress via integration failures. Tier 3 is where <strong>McNemar</strong> <a href="https://doi.org/10.1007/BF02295996">[MCNEMAR-1947]</a> and failure taxonomy repay effort—winning Tier 3 with acceptable token/time budgets justifies much of the system complexity.</p>
+
+    <p>Weight <strong>integration-heavy</strong> failures heavily in Tier 3 postmortems: they often indicate merge or summarization bugs fixable without model changes. A Tier 3 win driven only by <strong>more</strong> parallelism but worse p90 latency may still be a product loss if your SLA cares about tails. Pair headline pass lifts with <strong>completeness</strong> and artifact checklists so partial codegen wins do not masquerade as full task success.</p>
+
+    <h3>7.5 Gray zone — Tier 2</h3>
+
+    <p>Medium tasks split by <strong>model capability</strong> and <strong>repository ergonomics</strong>. Some models flat-complete reliably; others spike integration variance under orchestration. <strong>Empirical routing only</strong>: run this benchmark after each significant prompt/tool/model change; do not philosophize Tier 2.</p>
+
+    <p>Treat Tier 2 outcomes as <strong>conditional</strong> on fixture style: verbose frameworks and heavy DI can flatten differences, while greenfield-style tasks amplify decomposition value. When flat and orchestrator trade wins task-by-task without a clear tier-level delta, dig into <strong>which</strong> failure modes moved before tuning routing heuristics. A temporary <strong>shadow mode</strong> (run orchestrator off the critical path, compare logs) can de-risk experimentation without committing user latency.</p>
+
+    <hr />
+
+    </section>
+    <section id="iterating-on-the-system">
+    <h2>8. Iterating on the System</h2>
+
+    <h3>8.1 Benchmark cadence tied to changes</h3>
+
+    <p>The benchmark is a <strong>regression gate</strong>, not a one-off milestone. <strong>Re-run</strong> after <strong>each</strong> material change, including:</p>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Change trigger</th><th>Why</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><strong>System prompt edits</strong> (orchestrator or sub-agent)</td><td>Alters planning/delegation distributions immediately</td></tr>
+    <tr><td><strong>Committee / voting *N</strong>* adjustments</td><td>Changes cost envelope and diversity</td></tr>
+    <tr><td><strong>Model swap or quantization change</strong></td><td>Moves entire frontier of reliability</td></tr>
+    <tr><td><strong>Tool additions/removals or policy tweaks</strong></td><td>Alters action grammar available to agents</td></tr>
+    <tr><td><strong>Context manager / summarization heuristics</strong></td><td>Directly shifts truncation failure modes</td></tr>
+    <tr><td><strong>Timeout / parallelism knobs</strong></td><td>Reclassifies timeouts ↔ successes</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>8.2 Results changelog (mandatory fields)</h3>
+
+    <p>Append-only log entries:</p>
+
+    <pre><code>YYYY-MM-DD | author | change summary | Tier1 Δpass | Tier2 Δpass | Tier3 Δpass | Tier4 Δpass | notes / links to logs</code></pre>
+
+    <p>Negative deltas trigger <strong>investigation tickets</strong> before merging sustained configuration drift.</p>
+
+    <p>Store changelog entries next to <strong>raw scoreboard CSVs</strong> or dashboard permalinks so auditors can diff campaigns without re-deriving numbers. When multiple authors land changes between runs, split entries by <strong>logical config change</strong> (model, prompt file hash, tool policy) even if they share a calendar date. Require explicit <strong>NA</strong> or <strong>skipped tier</strong> markers rather than blank cells so downstream scripts do not silently average missing data.</p>
+
+    <h3>8.3 Regression detection policy</h3>
+
+    <p>If <strong>any tier&#x27;s</strong> orchestrator (or flat) pass rate <strong>drops &gt;5 absolute percentage points</strong> versus trailing <strong>k=3</strong> campaign median:</p>
+
+    <ol>
+      <li><strong>Bisect</strong> configuration deltas since last green.</li>
+      <li>Inspect failure taxonomy shift (e.g., spike in <strong>bad integration</strong> implies merge-phase regressions).</li>
+      <li>Hold rollout until restored <strong>or</strong> threshold formally revised with documented rationale.</li>
+    </ol>
+
+    <p>The <strong>k=3</strong> trailing window is a pragmatic default, not a statistical law: widen it when campaigns are noisy or shrink when you ship daily and need faster alarms—<strong>document</strong> the choice. Automated bisect across git is ideal when harness configs live in-repo; otherwise maintain a <strong>change journal</strong> mapping commit hashes to orchestrator settings. If a regression hits only one tier, roll back <strong>tier-specific</strong> toggles before mothballing the whole stack.</p>
+
+    <h3>8.4 A/B testing discipline</h3>
+
+    <p>When comparing <strong>two</strong> candidate approaches (e.g., planner schemas A vs B):</p>
+
+    <ul>
+      <li>Run <strong>both</strong> across <strong>all 35 tasks</strong> with identical seeds/hardware policy.</li>
+      <li>Compare distributions—not cherry-picked &quot;hero tasks.&quot;</li>
+      <li>Pre-declare primary endpoint (typically Tier <strong>3</strong> pass median) and secondary endpoints (calls/time).</li>
+    </ul>
+
+    <p>Cherry-picking invalidates the methodology&#x27;s purpose.</p>
+
+    <p>Apply simple <strong>multiplicity</strong> caution when reading several tier-level tests: pre-register which tier is the <strong>confirmatory</strong> endpoint; treat other tiers as supportive evidence unless you adjust for multiple comparisons. For planner A/B tests, freeze <strong>evaluation seeds</strong> and <strong>fixture versions</strong> before running to avoid subtle peeks at favorable subsets. Power analysis is optional but helpful when declaring &quot;no significant difference&quot;—wide confidence intervals mean <strong>flat may still be preferable</strong> on cost grounds.</p>
+
+    <hr />
+
+    </section>
+    <section id="closing-reminder">
+    <h2>Closing Reminder</h2>
+
+    <p>Rigorous evaluation transforms orchestration from <strong>storytelling</strong> into <strong>engineering</strong>. Ship benchmarks with your harness code; treat failing Tier 3 integration spikes as first-class telemetry; let Tier 1 keep routing honest about overhead. <strong>Everything else is guessing.</strong></p>
+
+    </section>
+    <section id="sources">
+    <h2>Sources</h2>
+
+    <p>Inline tags used in this document: <a href="https://doi.org/10.1007/BF02295996"><code>[MCNEMAR-1947]</code></a>, <a href="https://arxiv.org/abs/2203.07814"><code>[ALPHACODE-2022]</code></a>, <a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a>, <a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a>, <a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a>.</p>
+
+    <p>See <a href="../audit/sources.html">Sources</a> for full citations, URLs, and additional references.</p>
+
+    <div class="references">
+      <h3>Further Reading</h3>
+      <ul>
+        <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — background on human preference data and evaluation limits referenced in §1.</li>
+        <li><a href="https://arxiv.org/abs/2310.06825">Mistral 7B</a> — small-model capability baseline for Tier 2 sensitivity.</li>
+        <li><a href="https://arxiv.org/abs/2407.10671">Qwen2 Technical Report</a> — example family for matched comparison arms (e.g. Qwen&nbsp;2.5&nbsp;7B).</li>
+        <li><a href="https://doi.org/10.1007/BF02295996">Note on the sampling error of the difference between correlated proportions or percentages</a> — McNemar’s test for paired pass/fail outcomes in §4.</li>
+        <li><a href="https://arxiv.org/abs/2203.07814">Competition-Level Code Generation with AlphaCode</a> — generate-then-verify loops cited for failure-mode mitigations.</li>
+        <li><a href="https://docs.pytest.org/">pytest — The pytest framework makes it easy to write small tests</a> — representative automated gate for Tier&nbsp;1 task specs.</li>
+      </ul>
+    </div>
+    </section>
+    
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

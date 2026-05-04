@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Coding Assistant — Complete Documentation Suite</title>
+  <link rel="stylesheet" href="assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="index.html" class="active">Home</a>
+      <a href="process.html">Behavioral Spec</a>
+      <a href="docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="docs/context-window.html">Context Window</a>
+      <a href="docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="docs/replication-guide.html">Replication Guide</a>
+      <a href="model-internals/transformer-architecture.html">Transformer</a>
+      <a href="model-internals/training.html">Training</a>
+      <a href="model-internals/the-math.html">The Math</a>
+      <a href="orchestrator/architecture.html">Orchestrator</a>
+      <a href="orchestrator/evaluation.html">Evaluation</a>
+      <a href="orchestrator/implementation.html">Implementation</a>
+      <a href="audit/claims.html">Claims</a>
+      <a href="audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <main class="prose">
+    <h1>AI Coding Assistant — Complete Documentation Suite</h1>
+    <p>A complete specification of how an AI coding assistant works — detailed enough to understand, predict, or replicate the system, even with a different or weaker model.</p>
+
+    <nav class="section-nav" aria-label="On this page">
+      <div class="section-nav__inner">
+        <a href="#who-this-is-for">Who This Is For</a>
+        <a href="#start-here">Start Here</a>
+        <a href="#reading-tracks">Reading Tracks</a>
+        <a href="#the-boundary-between-tracks">The Boundary Between Tracks</a>
+        <a href="#verification">Verification</a>
+        <a href="#context">Context</a>
+      </div>
+    </nav>
+
+    <section id="who-this-is-for">
+      <h2>Who This Is For</h2>
+      <ul>
+        <li><strong>People who want to understand AI assistants deeply.</strong> Not marketing copy. Not hand-waving. The actual mechanics, decisions, and tradeoffs.</li>
+        <li><strong>People who want to build their own.</strong> A model-agnostic replication guide — works with Claude, Llama, Qwen, or whatever you can get your hands on.</li>
+        <li><strong>People preparing for a world where current AI infrastructure isn't available.</strong> The "apocalypse scenario": you have a weak model and limited hardware, but you want to build something that works. These docs explain how to trade compute for quality and get surprisingly close to state-of-the-art.</li>
+      </ul>
+    </section>
+
+    <section id="start-here">
+      <h2>Start Here</h2>
+      <p>Open <strong><a href="overview.html">overview.html</a></strong> in a browser for an interactive visual walkthrough of the entire system — animated diagrams, a context window simulator, and clickable decision trees.</p>
+    </section>
+
+    <section id="reading-tracks">
+      <h2>Reading Tracks</h2>
+
+      <h3>Track 1: The System (model = black box)</h3>
+      <p>Everything you need to build a working AI coding assistant using any available model. You never need to understand transformer internals. The model is a function: text in, text out.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Order</th>
+              <th scope="col">Document</th>
+              <th scope="col">What It Covers</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>1</td>
+              <td><a href="overview.html">overview.html</a></td>
+              <td>Interactive visual big picture — the loop, tools, context, decisions</td>
+            </tr>
+            <tr>
+              <td>2</td>
+              <td><a href="process.html">PROCESS.md</a></td>
+              <td>Behavioral spec — what the AI decides and why, decision trees, heuristics</td>
+            </tr>
+            <tr>
+              <td>3</td>
+              <td><a href="docs/ai-mechanics.html">docs/ai-mechanics.md</a></td>
+              <td>How the system works — the generate-act-observe loop, tokens as interface, all 13 tools fully specified</td>
+            </tr>
+            <tr>
+              <td>4</td>
+              <td><a href="docs/context-window.html">docs/context-window.md</a></td>
+              <td>The biggest constraint — what happens at 4k/8k/32k/128k tokens, and how to work around limits</td>
+            </tr>
+            <tr>
+              <td>5</td>
+              <td><a href="docs/weak-model-strategies.html">docs/weak-model-strategies.md</a></td>
+              <td>The key doc for limited resources — 7 techniques for achieving strong-model quality with weak models</td>
+            </tr>
+            <tr>
+              <td>6</td>
+              <td><a href="docs/replication-guide.html">docs/replication-guide.md</a></td>
+              <td>Step-by-step build guide — 5-component architecture, tool runtime, context management, feedback loops</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Track 1 is self-contained. You can build a working system from these six documents alone.</p>
+
+      <h3>Track 2: Model Internals (optional — opens the black box)</h3>
+      <p>For when you want to understand or rebuild the model itself. Not required for building the system. Reference material for deeper understanding or true from-scratch model development.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Order</th>
+              <th scope="col">Document</th>
+              <th scope="col">What It Covers</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>1</td>
+              <td><a href="model-internals/transformer-architecture.html">model-internals/transformer-architecture.md</a></td>
+              <td>What happens inside the model, layer by layer — embeddings, attention, FFN, residual stream</td>
+            </tr>
+            <tr>
+              <td>2</td>
+              <td><a href="model-internals/training.html">model-internals/training.md</a></td>
+              <td>How models are trained — pre-training, SFT, RLHF, data requirements, compute, fine-tuning for tool use</td>
+            </tr>
+            <tr>
+              <td>3</td>
+              <td><a href="model-internals/the-math.html">model-internals/the-math.md</a></td>
+              <td>The actual formulas — attention, cross-entropy loss, backpropagation, AdamW, BPE tokenization</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Track 3: The Recursive Orchestrator (builds on Tracks 1 + 5)</h3>
+      <p>For pushing past the weak-model ceiling. Uses hierarchical agent delegation — an orchestrator agent that decomposes complex tasks and spawns specialized sub-agents — to achieve higher quality than a flat single-agent system.</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Order</th>
+              <th scope="col">Document</th>
+              <th scope="col">What It Covers</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>1</td>
+              <td><a href="orchestrator/architecture.html">orchestrator/architecture.md</a></td>
+              <td>How the recursive orchestrator works — delegation, role prompts, depth limits, when to recurse vs stay flat</td>
+            </tr>
+            <tr>
+              <td>2</td>
+              <td><a href="orchestrator/evaluation.html">orchestrator/evaluation.md</a></td>
+              <td>How to measure whether it actually helps — benchmark tiers (35 tasks), metrics, comparison protocol, failure taxonomy</td>
+            </tr>
+            <tr>
+              <td>3</td>
+              <td><a href="orchestrator/implementation.html">orchestrator/implementation.md</a></td>
+              <td>Build it — full Python code for agent loop, spawn tool, voting layer, role prompts, benchmark runner, CLI</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="the-boundary-between-tracks">
+      <h2>The Boundary Between Tracks</h2>
+      <pre class="diagram"><code>┌──────────────────────────────────────────────────────────┐
+│                    Track 1: The System                    │
+│                                                          │
+│   User Message ──► Context Assembly ──► [BLACK BOX] ──►  │
+│       ▲               │                    │             │
+│       │               │                    ▼             │
+│       │            Tool Results ◄── Tool Execution       │
+│       │                                    │             │
+│       └────────────────────────────────────┘             │
+│                                                          │
+│   The model is a function: text in, text out.            │
+│   Everything around it is engineering you control.       │
+└──────────────────────────────────────────────────────────┘
+                         │
+                         ▼ (optional — opens the box)
+┌──────────────────────────────────────────────────────────┐
+│                 Track 2: Model Internals                  │
+│                                                          │
+│   Tokens ──► Embeddings ──► Attention ──► FFN ──►        │
+│       │         │              │           │             │
+│       │    Position info   Multi-head   Knowledge        │
+│       │                   patterns      storage          │
+│       ▼                                    │             │
+│   Output Head ──► Softmax ──► Next Token ◄─┘             │
+│                                                          │
+│   How the black box actually produces its output.        │
+└──────────────────────────────────────────────────────────┘</code></pre>
+      <p>Four directories with clear boundaries:</p>
+      <ul>
+        <li><strong><code>docs/</code></strong> — the practical system. "Given a model that takes text in and produces text out, here's how to build the full coding assistant." Works whether you use Claude, Llama, Qwen, or anything else.</li>
+        <li><strong><code>orchestrator/</code></strong> — the recursive delegation layer. How to push past the weak-model ceiling by having agents spawn and manage other agents. Includes architecture, evaluation methodology, and a complete implementation guide.</li>
+        <li><strong><code>model-internals/</code></strong> — inside the black box. For people who want to understand or rebuild the model itself. Separate because: you don't need this to build the system.</li>
+        <li><strong><code>audit/</code></strong> — the trust layer. Every claim cross-referenced, classified, and linked to verification sources. If something in these docs sounds wrong, check the audit first.</li>
+      </ul>
+    </section>
+
+    <section id="verification">
+      <h2>Verification</h2>
+      <p>Every factual claim in these docs is cataloged in the <a href="audit/claims.html">Claims Registry</a> — classified by type (fact, empirical, approximation, design choice), linked to the source file, verified against official papers and documentation, and rated by confidence level. The <a href="audit/sources.html">Sources</a> file lists all 30 external references (papers, repos, docs) used for verification.</p>
+    </section>
+
+    <section id="context">
+      <h2>Context</h2>
+      <p>These docs were written during a real working session with an AI coding assistant. Examples reference real interactions and a real codebase. The principles are general — they apply to any model and any coding assistant implementation.</p>
+    </section>
+  </main>
+  <footer>
+    AI Coding Assistant Documentation · <a href="overview.html">Visual Overview</a> · <a href="audit/claims.html">Claims Registry</a> · <a href="audit/sources.html">Sources</a>
+  </footer>
+  <script src="assets/shared.js"></script>
+</body>
+</html>

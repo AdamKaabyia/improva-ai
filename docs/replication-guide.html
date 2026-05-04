@@ -1,0 +1,1150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Replication Guide — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="ai-mechanics.html">AI Mechanics</a>
+      <a href="context-window.html">Context Window</a>
+      <a href="weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="replication-guide.html" class="active">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#architecture-overview">Architecture</a>
+      <a href="#the-language-model">Language model</a>
+      <a href="#the-tool-runtime">Tool runtime</a>
+      <a href="#the-tool-suite">Tool suite</a>
+      <a href="#context-management">Context</a>
+      <a href="#the-feedback-loop">Feedback loop</a>
+      <a href="#what-requires-a-model-vs-whats-engineering">Model vs engineering</a>
+      <a href="#working-with-weak-models">Weak models</a>
+      <a href="#closing-checklist-minimal-viable-product">MVP checklist</a>
+      <a href="#next-step-the-recursive-orchestrator">Orchestrator</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+    <h1>Replication Guide — Build an AI Coding Assistant From Scratch</h1>
+
+    <p>This document is <strong>model-agnostic</strong>: it treats the neural network as <code>generate(prompt_tokens) -&gt; completion_tokens</code>, where “tokens” are the subword units produced by the model’s tokenizer <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a>. Everything else—tools, context assembly, feedback loops, orchestration—is <strong>engineering</strong> you can implement in any language. The goal is that an engineer with general backend and systems skills can ship a <strong>working</strong> assistant (CLI or IDE plugin) by following this guide, then iterate on prompts, models, and tools.</p>
+
+    <p><strong>Assumed stack (flexible):</strong> a host process (Python, Go, Rust, TypeScript), an inference backend (<a href="https://github.com/ggerganov/llama.cpp">llama.cpp</a> <a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a>, <a href="https://github.com/vllm-project/vllm">vLLM</a> <a href="https://arxiv.org/abs/2309.06180">[VLLM-2023]</a>, <a href="https://ollama.com/">Ollama</a> <a href="https://ollama.com">[OLLAMA]</a>, cloud APIs), filesystem access to the workspace, and optionally LSP or linter CLIs for feedback loops.</p>
+
+    <hr />
+
+    <section id="architecture-overview">
+      <h2>1. Architecture Overview</h2>
+
+      <h3>1.1 Five components</h3>
+
+      <p>An AI coding assistant is not “just chat.” At minimum it combines five subsystems:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th>Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Language Model</strong></td>
+              <td>Maps token history → next tokens <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a>; encodes world knowledge, coding patterns, and (when prompted or trained) tool-call syntax <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</td>
+            </tr>
+            <tr>
+              <td><strong>Tool Runtime</strong></td>
+              <td>Parses structured calls from model output, executes them safely, captures stdout/stderr/files, injects results back into the transcript.</td>
+            </tr>
+            <tr>
+              <td><strong>Tool Suite</strong></td>
+              <td>The concrete capabilities exposed to the model (read file, grep, shell, etc.), each with schema + implementation + policies (timeouts, cwd, allowlists).</td>
+            </tr>
+            <tr>
+              <td><strong>Context Manager</strong></td>
+              <td>Assembles system prompt, tool specs, workspace snapshot, conversation history, and trim/summarize policies so the model sees a coherent, bounded window.</td>
+            </tr>
+            <tr>
+              <td><strong>Feedback Loop</strong></td>
+              <td>Automated correction cycles (linter, tests) and human-in-the-loop conversation—rerun generation after new observations until quality gates pass or limits hit.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>1.2 ASCII diagram — components and relationships</h3>
+
+      <pre class="diagram"><code>                         ┌─────────────────────────────────────────┐
+                         │           CONTEXT MANAGER               │
+                         │  system + tools + workspace + history   │
+                         │  trim / summarize / attach artifacts    │
+                         └────────────────────┬────────────────────┘
+                                              │ serialized tokens
+                                              ▼
+┌──────────────┐                    ┌─────────────────────┐
+│    USER      │─── user message ──▶│   LANGUAGE MODEL     │
+│  (IDE/CLI)   │                    │  P(next token | ctx) │
+└──────────────┘                    └──────────┬──────────┘
+       ▲                                       │ stream / sample
+       │                                       ▼
+       │                             ┌─────────────────────┐
+       │                             │    TOOL RUNTIME      │
+       │                             │  parse → dispatch    │
+       │                             │  timeout / retry     │
+       │                             │  parallel / bg jobs  │
+       │                             └──────────┬──────────┘
+       │                                        │
+       │                             ┌──────────▼──────────┐
+       │                             │     TOOL SUITE       │
+       │                             │ Read Write Grep …    │
+       │                             │ Shell Lints Search … │
+       │                             └──────────┬──────────┘
+       │                                        │
+       │              tool results, lint/test   │
+       │              outcomes as new tokens     │
+       └────────────────────────────────────────┘
+                         ┌─────────────────────┐
+                         │   FEEDBACK LOOP      │
+                         │ lint / test / user   │
+                         │ (re-enter context)   │
+                         └─────────────────────┘</code></pre>
+
+      <h3>1.3 Data flow (one turn)</h3>
+
+      <p>End-to-end flow for a single user request:</p>
+
+      <ol>
+        <li><strong>User message</strong> arrives (natural language, optional attachments, cursor position, open files).</li>
+        <li><strong>Context assembly:</strong> Context Manager merges fixed <strong>system instructions</strong>, <strong>tool definitions</strong> (names + JSON Schema–style parameters), <strong>workspace metadata</strong> (root path, OS, git branch if allowed), <strong>IDE context</strong> (open buffers, diagnostics summary), and <strong>conversation history</strong> (possibly trimmed). The <strong>current user message</strong> is appended last (or in the slot your template reserves for “latest user intent”).</li>
+        <li><strong>Model generation:</strong> Language Model samples assistant tokens—plain text and/or a structured tool-call region depending on your protocol.</li>
+        <li><strong>Tool dispatch:</strong> If the stream completes one or more valid tool calls, Tool Runtime validates arguments against schemas, enforces policies, runs tools (possibly in parallel), collects outputs.</li>
+        <li><strong>Result injection:</strong> Each tool result is formatted (markdown, JSON, tagged blocks) and <strong>appended</strong> to the transcript as an <strong>observation</strong> message type (<code>tool</code>, <code>function</code>, <code>user</code>—pick one convention and stay consistent).</li>
+        <li><strong>Continuation:</strong> The updated transcript is fed back to the model <strong>without</strong> a new user message; the model decides whether to call more tools, answer in natural language, or stop. Repeat until stop sequence, max steps, or user interrupt.</li>
+      </ol>
+
+      <p><strong>Invariant:</strong> From the model’s perspective, there is one linear sequence of roles/messages. Tool results are not magic hidden state—they are <strong>visible tokens</strong> on the next forward pass.</p>
+
+      <hr />
+    </section>
+
+    <section id="the-language-model">
+      <h2>2. The Language Model</h2>
+
+      <h3>2.1 What you need from the model</h3>
+
+      <p>For a coding assistant, the model must handle three overlapping demands:</p>
+
+      <ol>
+        <li><strong>Natural language understanding</strong> — parse ambiguous instructions, clarifications, and implicit goals (“make it faster” → profile? algorithmic change? caching?).</li>
+        <li><strong>Code generation</strong> — emit syntactically valid code in the right language, matching project conventions when examples exist in context.</li>
+        <li><strong>Structured tool calls</strong> — produce parseable invocations (JSON, XML, or custom DSL) that your Tool Runtime can validate and execute without guessing.</li>
+      </ol>
+
+      <p><strong>What “tool calling” actually requires:</strong> beyond emitting pretty JSON, the model must (a) <strong>select</strong> the right tool name when several overlap, (b) <strong>ground</strong> arguments in context (paths, line ranges, regexes) instead of inventing placeholders, (c) <strong>respect</strong> your grammar—one call per fence, no prose inside the structured region, valid types for each parameter, (d) <strong>halt</strong> generation cleanly so your parser sees complete payloads (stop sequences / chat templates matter), and (e) <strong>consume</strong> tool errors and retry with corrected arguments. Instruction-tuned behavior and tool traces in training data strongly predict reliability here <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>. Your runtime still owns validation: the model proposes; code decides.</p>
+
+      <p>You do <strong>not</strong> need a single model that “knows everything”; you need one that <strong>plays well with your harness</strong> (follows formatting rules, stops after a tool call when required, recovers from tool errors).</p>
+
+      <h3>2.2 Size tradeoffs (rules of thumb)</h3>
+
+      <p>These bands assume <strong>general-purpose</strong> instruction-tuned models circa 2024–2026 <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>; exact behavior shifts with architecture, training data, and quantization (post-training quant can alter JSON fidelity <a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a>).</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Scale</th>
+              <th>Rough VRAM (FP16, indicative)</th>
+              <th>Strengths</th>
+              <th>Typical weaknesses</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1–3B</strong></td>
+              <td>~3–8 GB</td>
+              <td>Fast iteration, cheap hosting; OK for single-file edits, simple explanations, grep-driven reads</td>
+              <td>Weak multi-step planning; loses thread across long tasks; convention drift; brittle tool JSON</td>
+            </tr>
+            <tr>
+              <td><strong>7–13B</strong></td>
+              <td>~14–28 GB</td>
+              <td>Respectable short plans (3–7 steps), common patterns (tests, CRUD, CLI parsing), usable with strong prompting</td>
+              <td>Inconsistent naming/layout vs repo style; may skip validation steps; hallucinates APIs without retrieval</td>
+            </tr>
+            <tr>
+              <td><strong>~34B</strong></td>
+              <td>~68+ GB (or heavy quant on less)</td>
+              <td>Reliable multi-file workflows with guidance; better adherence to stated conventions; fewer catastrophic tool-args mistakes</td>
+              <td>Slower/costlier; still benefits from linter feedback</td>
+            </tr>
+            <tr>
+              <td><strong>70B+</strong></td>
+              <td>Multi-GPU or aggressive quant</td>
+              <td>Architecture-level refactors, nuanced explanations, long-horizon consistency</td>
+              <td>Infrastructure cost; diminishing returns if harness/tools are poor</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p><strong>Concrete examples:</strong></p>
+
+      <ul>
+        <li><strong>1–3B:</strong> “Add a type hint to this function” with file already open — often succeeds. “Refactor auth across <code>handlers/</code>, <code>middleware/</code>, and tests” — frequently stalls or breaks imports.</li>
+        <li><strong>7–13B:</strong> Implements a REST handler + unit test from a spec; may forget to export the router or mis-order middleware unless reminded by lints/tests.</li>
+        <li><strong>34B:</strong> Handles “extract duplicated validation into <code>validators.py</code> and update callers” with coherent edits across several files if context includes those files or grep results.</li>
+        <li><strong>70B+:</strong> Produces migration plans with rollback notes, adjusts tone for senior vs junior audience, maintains naming symmetry across layers—but still needs tools for ground truth (file contents, compiler errors).</li>
+      </ul>
+
+      <h3>2.3 Open-weight families (strengths)</h3>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Family</th>
+              <th>Strengths (typical)</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Llama 3 / 3.x (Meta)</strong></td>
+              <td>Strong instruction following; good multilingual baseline; broad ecosystem (fine-tunes, quant formats) <a href="https://arxiv.org/abs/2407.21783">[LLAMA3-2024]</a></td>
+              <td>Popular for local assistants; tool formats vary by chat template</td>
+            </tr>
+            <tr>
+              <td><strong>Qwen 2.5 (Alibaba)</strong></td>
+              <td>Strong coding benchmarks on many leaderboards; good structured output discipline in several sizes <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a></td>
+              <td>Watch chat template and stop tokens per deployment</td>
+            </tr>
+            <tr>
+              <td><strong>DeepSeek</strong></td>
+              <td>Competitive coding reasoning in larger variants; useful for math-heavy or algorithmic edits</td>
+              <td>License/terms vary by checkpoint—verify for your use case</td>
+            </tr>
+            <tr>
+              <td><strong>Mistral</strong></td>
+              <td>Efficient architectures (incl. MoE in larger variants); good latency/quality tradeoffs <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a></td>
+              <td>Mixtral-class MoE needs enough RAM/GPU for active experts</td>
+            </tr>
+            <tr>
+              <td><strong>CodeLlama</strong></td>
+              <td>Code-centric pretraining; strong completion bias <a href="https://arxiv.org/abs/2307.09288">[LLAMA2-2023]</a></td>
+              <td>Older line vs Llama 3+ for general chat; still viable as specialist</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p><strong>Practical selection:</strong> pick the <strong>best model you can host with acceptable latency</strong>, then invest in <strong>tooling + feedback loops</strong> rather than chasing the last BLEU point.</p>
+
+      <h3>2.4 Function calling: training vs prompting</h3>
+
+      <p><strong>Native / fine-tuned tool use</strong></p>
+
+      <ul>
+        <li>Models trained with <strong>assistant-style tool calls</strong> (parallel traces of <code>tool_call → observation</code>) learn delimiters and JSON layouts reliably, in the same family of alignment techniques as RLHF-style instruction models <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</li>
+        <li>You can <strong>SFT (supervised fine-tune)</strong> on synthetic transcripts: user goal → tool sequence → final answer. Small LoRA adapters often suffice to stabilize JSON <a href="https://arxiv.org/abs/2106.09685">[LORA-2021]</a>.</li>
+      </ul>
+
+      <p><strong>Few-shot prompting shortcut</strong></p>
+
+      <ul>
+        <li>Embedded in system prompt: 2–5 <strong>canonical examples</strong> of valid calls + observations.</li>
+        <li>Explicit grammar: e.g. “When calling tools, emit a single fenced JSON block with keys <code>tool</code>, <code>arguments</code>. No prose inside the fence.”</li>
+        <li><strong>JSON Schema</strong> per tool in prompt or as a machine-readable attachment the model was trained to consume (OpenAI-style “functions”, Anthropic-style tools, etc.—mirror the pattern locally).</li>
+      </ul>
+
+      <p><strong>Recommendation:</strong> start with <strong>strict schemas + validation + clear error messages</strong> (see §3). Fine-tune only after you have logged failure modes.</p>
+
+      <h3>2.5 Inference setup tradeoffs</h3>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Backend</th>
+              <th>Pros</th>
+              <th>Cons</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>llama.cpp</strong> <a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a></td>
+              <td>Runs widely (CPU/GPU, Metal); GGUF quant ecosystem; great for laptops and edge</td>
+              <td>Batch throughput lower than datacenter servers; long-context perf varies by build</td>
+            </tr>
+            <tr>
+              <td><strong>vLLM</strong> <a href="https://arxiv.org/abs/2309.06180">[VLLM-2023]</a></td>
+              <td>High throughput (PagedAttention); strong multi-user serving</td>
+              <td>GPU-focused setup; ops overhead</td>
+            </tr>
+            <tr>
+              <td><strong>Ollama</strong> <a href="https://ollama.com">[OLLAMA]</a></td>
+              <td>Simple packaging for local dev; pulls models easily</td>
+              <td>Less control than raw llama.cpp/vLLM for custom scheduling</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p><strong>Latency vs quality:</strong> smaller quantizations (Q4_K_M, etc.) speed up inference but increase malformed JSON and hallucination rates—compensate with smaller contexts, fewer parallel tools, and stronger validation. Quantized weights trade numerical fidelity for footprint <a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a>.</p>
+
+      <h3>2.6 Tool reference (official docs and limitations)</h3>
+
+      <h4>Inference backends</h4>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Official docs</th>
+              <th>Role in this system</th>
+              <th>Key limitations</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Ollama</strong></td>
+              <td><a href="https://ollama.com">ollama.com</a></td>
+              <td>Local model serving — simplest &quot;pull and run&quot; path for dev/prototyping <a href="https://ollama.com"><code>[OLLAMA]</code></a></td>
+              <td>CPU fallback is 10-50x slower than GPU. Limited concurrent request handling vs dedicated serving stacks. No native multi-GPU support. No streaming tool-call parsing built in — you must accumulate and parse JSON yourself.</td>
+            </tr>
+            <tr>
+              <td><strong>llama.cpp</strong></td>
+              <td><a href="https://github.com/ggerganov/llama.cpp">github.com/ggerganov/llama.cpp</a></td>
+              <td>Low-level C/C++ inference engine — maximum control over quantization, batching, and memory layout <a href="https://github.com/ggerganov/llama.cpp"><code>[LLAMA-CPP]</code></a></td>
+              <td>Usually one model loaded per process. Quantization degrades JSON fidelity at Q4 and below (tool calls may produce malformed syntax). C++ build complexity — platform-specific GPU backends (CUDA, Metal, Vulkan) require separate compilation. Limited batched serving compared to vLLM.</td>
+            </tr>
+            <tr>
+              <td><strong>vLLM</strong></td>
+              <td><a href="https://github.com/vllm-project/vllm">github.com/vllm-project/vllm</a></td>
+              <td>Production-grade serving with PagedAttention for high throughput <a href="https://arxiv.org/abs/2309.06180"><code>[VLLM-2023]</code></a></td>
+              <td>GPU-only — no CPU fallback. High baseline VRAM (model weights + KV-cache + PagedAttention overhead). More complex setup than Ollama (requires CUDA, Python env, model loading configuration). Optimized for throughput, not single-user latency — overkill for a single-agent dev loop.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Code search and linting</h4>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Official docs</th>
+              <th>Role in this system</th>
+              <th>Key limitations</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>ripgrep</strong></td>
+              <td><a href="https://github.com/BurntSushi/ripgrep">github.com/BurntSushi/ripgrep</a></td>
+              <td>Fast regex code search — powers the Grep tool <a href="https://github.com/BurntSushi/ripgrep"><code>[RIPGREP]</code></a></td>
+              <td>Regex-only — no semantic or fuzzy search. No AST awareness (treats code as flat text; cannot distinguish a function definition from a comment mentioning the same name). Skips binary files by default. No cross-file relationship understanding (cannot follow imports or call graphs).</td>
+            </tr>
+            <tr>
+              <td><strong>ruff</strong></td>
+              <td><a href="https://docs.astral.sh/ruff/">docs.astral.sh/ruff</a></td>
+              <td>Python linter and formatter — powers the ReadLints tool <a href="https://docs.astral.sh/ruff/"><code>[RUFF]</code></a></td>
+              <td>Python-only (and its ecosystem: pyproject.toml, setup.cfg). No type checking — not a replacement for mypy or pyright. Opinionated defaults may conflict with project conventions. Limited custom rule authoring compared to pylint plugins.</td>
+            </tr>
+            <tr>
+              <td><strong>pylint</strong></td>
+              <td><a href="https://pylint.readthedocs.io/">pylint.readthedocs.io</a></td>
+              <td>Fallback Python linter when ruff is unavailable <a href="https://pylint.readthedocs.io/"><code>[PYLINT]</code></a></td>
+              <td>Significantly slower than ruff (10-100x on large codebases). Verbose output with many false positives on dynamic code (metaclasses, monkey-patching). Python-only. Complex configuration (.pylintrc or pyproject.toml sections).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Testing</h4>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Official docs</th>
+              <th>Role in this system</th>
+              <th>Key limitations</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>pytest</strong></td>
+              <td><a href="https://docs.pytest.org/">docs.pytest.org</a></td>
+              <td>Test runner for validating generated code — used by the feedback loop and benchmark harness <a href="https://docs.pytest.org/"><code>[PYTEST]</code></a></td>
+              <td>Python-only (need language-specific runners for Go, JS, etc.). Fixture system has a learning curve — scope, autouse, and conftest.py interactions can be surprising. No built-in property-based testing (needs the <code>hypothesis</code> plugin). Test discovery conventions (<code>test_</code> prefix) may clash with some project layouts.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>Tokenization and embeddings</h4>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>Official docs</th>
+              <th>Role in this system</th>
+              <th>Key limitations</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>SentencePiece</strong></td>
+              <td><a href="https://github.com/google/sentencepiece">github.com/google/sentencepiece</a></td>
+              <td>Tokenizer training library — builds the vocabulary that the model uses to convert text to token IDs <a href="https://arxiv.org/abs/1808.06226"><code>[SENTENCEPIECE-2018]</code></a></td>
+              <td>Training requires a representative corpus — if your domain (e.g., rare programming languages) is underrepresented, token splits will be suboptimal. Vocabulary size is fixed at training time (cannot add tokens later without retraining or adapter hacks). Byte-fallback produces unintuitive subword splits on rare scripts and emoji sequences.</td>
+            </tr>
+            <tr>
+              <td><strong>sentence-transformers</strong></td>
+              <td><a href="https://www.sbert.net/">sbert.net</a></td>
+              <td>Embedding model library — powers SemanticSearch if you build one <a href="https://www.sbert.net/"><code>[SBERT]</code></a></td>
+              <td>Requires a separate embedding model (additional VRAM or CPU load on top of the chat model). Embedding quality depends heavily on model choice and domain match — a general-purpose model may miss domain-specific terminology. No built-in vector index — you need FAISS, ChromaDB, or similar for retrieval. Index must be rebuilt or incrementally updated when files change.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <hr />
+    </section>
+
+    <section id="the-tool-runtime">
+      <h2>3. The Tool Runtime</h2>
+
+      <p>The Tool Runtime is the <strong>deterministic brainstem</strong> of your assistant: everything safety-critical and reproducible lives here.</p>
+
+      <h3>3.1 Core loop (pseudocode)</h3>
+
+      <pre><code>function run_turn(model, context_manager, tool_registry, policies):
+    transcript = context_manager.build_initial_transcript(user_message)
+
+    for step in range(1, policies.max_tool_steps + 1):
+        completion = model.generate(
+            transcript,
+            stop_sequences=policies.stop_sequences,
+            max_tokens=policies.max_completion_tokens,
+        )
+        transcript.append(role=&quot;assistant&quot;, content=completion.text)
+
+        calls = parse_tool_calls(completion.text)
+
+        if calls is empty:
+            return transcript  # final natural-language answer
+
+        batch = validate_and_schedule(calls, policies)
+
+        results = execute_batch(batch, tool_registry, policies)
+
+        for result in results:
+            transcript.append(role=&quot;tool&quot;, name=result.tool, content=format_tool_result(result))
+
+        if policies.should_checkpoint(step):
+            context_manager.maybe_trim(transcript)
+
+    raise ToolBudgetExceeded(policies.max_tool_steps)</code></pre>
+
+      <h3>3.2 Error handling</h3>
+
+      <pre><code>function execute_single(call, registry, policies):
+    tool = registry.get(call.name)
+    if tool is None:
+        return ToolError(call.id, &quot;UNKNOWN_TOOL&quot;, f&quot;No tool named {call.name}&quot;)
+
+    schema_errors = tool.validate(call.arguments)
+    if schema_errors:
+        return ToolError(call.id, &quot;INVALID_ARGUMENTS&quot;, schema_errors)
+
+    if not policies.allow_path(tool, call.arguments.path):
+        return ToolError(call.id, &quot;POLICY_DENIED&quot;, &quot;Path outside workspace root&quot;)
+
+    try:
+        with timeout(policies.timeout_seconds):
+            stdout, stderr, artifacts = tool.run(call.arguments)
+        return ToolOk(call.id, stdout, stderr, artifacts)
+    except Timeout:
+        return ToolError(call.id, &quot;TIMEOUT&quot;, policies.timeout_seconds)
+    except Exception as e:
+        log.exception(&quot;tool_failure&quot;)
+        return ToolError(call.id, &quot;INTERNAL&quot;, str(e))</code></pre>
+
+      <p><strong>Design rule:</strong> never silently swallow errors—feed <strong><code>INTERNAL</code>, <code>TIMEOUT</code>, <code>INVALID_ARGUMENTS</code></strong> back to the model in the same structured channel as success so it can self-correct.</p>
+
+      <h3>3.3 Parallel tool calls</h3>
+
+      <p>When the model emits multiple independent calls (e.g., three <code>Read</code> paths):</p>
+
+      <pre><code>function execute_batch(batch, registry, policies):
+    futures = []
+    for call in batch:
+        if call.blocks_on_prior_result:
+            wait_all(futures)
+            futures.clear()
+        futures.append(spawn(execute_single, call, registry, policies))
+
+    return collect_with_limits(
+        futures,
+        max_parallel=policies.max_parallel_tools,
+        global_timeout=policies.batch_timeout_seconds,
+    )</code></pre>
+
+      <p>Use <strong><code>blocks_on_prior_result</code></strong> when parsing detects dependencies (e.g., second call uses output path from first)—many harnesses instead serialize everything for simplicity on weak models.</p>
+
+      <h3>3.4 Backgrounding</h3>
+
+      <p>Long jobs (builds, heavy tests, embedding index builds):</p>
+
+      <pre><code>if tool.requires_background(call.arguments):
+    job_id = scheduler.start(call)
+    return ToolOk(call.id, payload={&quot;job_id&quot;: job_id, &quot;poll_command&quot;: &quot;job_status&quot;})</code></pre>
+
+      <p>The transcript records <strong>pending</strong> state; a later turn runs <code>job_status</code> or receives push notifications via IDE channel—in both cases the <strong>observation</strong> updates the same transcript.</p>
+
+      <h3>3.5 Retry logic</h3>
+
+      <pre><code>function run_with_retries(call, execute_fn, policies):
+    delay = policies.retry_base_ms
+    for attempt in range(policies.max_retries + 1):
+        result = execute_fn(call)
+        if isinstance(result, ToolOk):
+            return result
+        if result.code not in policies.retryable_errors:
+            return result
+        sleep_backoff(delay, attempt)
+    return result</code></pre>
+
+      <p>Retry transient <strong><code>TIMEOUT</code></strong> / <strong><code>RATE_LIMIT</code></strong> on network tools—not <strong><code>INVALID_ARGUMENTS</code></strong>.</p>
+
+      <h3>3.6 Parsing tool calls</h3>
+
+      <ol>
+        <li><strong>Detect region:</strong> tool calls may live in fenced JSON code blocks, <code>&lt;tool_call&gt;</code> tags, or proprietary XML. Prefer <strong>one</strong> primary format.</li>
+        <li><strong>Extract:</strong> regex or incremental parser while streaming; buffer until brace balance closes for JSON.</li>
+        <li><strong>Validate:</strong> <code>json.loads</code> then <strong>JSON Schema</strong> validate arguments (Python: <code>jsonschema</code>, Rust: <code>jsonschema</code> crate, etc.).</li>
+        <li><strong>Reject ambiguity:</strong> if multiple JSON blobs appear, either take the <strong>last</strong> complete blob (document this) or reject with <code>AMBIGUOUS_TOOL_PARSE</code>.</li>
+      </ol>
+
+      <p><strong>Common parsing strategies:</strong> (a) <strong>non-streaming:</strong> accumulate the full assistant message, then run a single extract pass—simplest and robust for weak models that dribble tokens inconsistently; (b) <strong>streaming with state machine:</strong> transition on fence open/close or XML tags, append to a buffer, finalize when delimiter seen; (c) <strong>provider-native:</strong> some servers expose <code>/v1/chat/completions</code> with parallel <code>tool_calls</code> objects—parse those instead of free text; (d) <strong>repair pass:</strong> on <code>JSONDecodeError</code>, optionally retry with a tiny “fix this JSON” micro-prompt (costly—prefer strict schemas and examples first). Whichever you pick, log raw assistant text on failure so you can tune templates and stop tokens <a href="https://arxiv.org/abs/1508.07947">[BPE-2016]</a>.</p>
+
+      <h3>3.7 Result injection</h3>
+
+      <p>Standard pattern (illustrative):</p>
+
+      <pre><code>### Tool result: Read
+
+**Call ID:** `call_20260502_001`
+
+**Arguments:** `{ &quot;path&quot;: &quot;src/app.py&quot;, &quot;offset&quot;: 1, &quot;limit&quot;: 200 }`
+
+**Outcome:** success
+
+**Stdout / payload:**
+```
+1| import os
+2| ...
+```
+
+**Metadata:** `bytes_read: 8421`, `truncated: false`, `duration_ms: 12`</code></pre>
+
+      <p>Keep <strong>call IDs</strong> so parallel results cannot be mis-attributed.</p>
+
+      <h3>3.8 Conversation management</h3>
+
+      <p>Append messages atomically:</p>
+
+      <pre><code>transcript.messages.append(
+    Message(role=&quot;user&quot;, content=user_text, timestamp=t0)
+)
+# ... assistant + tools ...
+persist(transcript)  # sqlite, jsonl, or IDE session store</code></pre>
+
+      <p><strong>Idempotency:</strong> if the user retries a failed HTTP request to your server, dedupe by <code>client_message_id</code>.</p>
+
+      <hr />
+    </section>
+
+    <section id="the-tool-suite">
+      <h2>4. The Tool Suite</h2>
+
+      <h3>4.1 Minimum viable set (5 tools)</h3>
+
+      <p>These five cover “see repo, edit repo, search repo, run commands”—enough for many real tasks.</p>
+
+      <h4>Read</h4>
+
+      <p><strong>Purpose:</strong> Ground truth file contents with optional line ranges.</p>
+
+      <p><strong>Implementation sketch (Python):</strong></p>
+
+      <pre><code>def tool_read(path: str, offset: int = 1, limit: int | None = None) -&gt; str:
+    lines = open(path, &quot;r&quot;, encoding=&quot;utf-8&quot;, errors=&quot;replace&quot;).read().splitlines(True)
+    start = max(offset - 1, 0)
+    end = len(lines) if limit is None else start + limit
+    chunk = lines[start:end]
+    numbered = &quot;&quot;.join(f&quot;{i+start+1}| {line}&quot; for i, line in enumerate(chunk))
+    return numbered</code></pre>
+
+      <p><strong>Policies:</strong> resolve paths under workspace root; cap <code>limit</code> (e.g., 500 lines) and total bytes; return <code>truncated: true</code> when cutting.</p>
+
+      <h4>Write</h4>
+
+      <p><strong>Purpose:</strong> Create or overwrite files.</p>
+
+      <pre><code>def tool_write(path: str, contents: str) -&gt; dict:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, &quot;w&quot;, encoding=&quot;utf-8&quot;) as f:
+        f.write(contents)
+    return {&quot;bytes_written&quot;: len(contents.encode(&quot;utf-8&quot;))}</code></pre>
+
+      <p><strong>Policies:</strong> optional backup/shadow copy for undo; block writes to <code>.git/</code> or giant binaries via allowlist.</p>
+
+      <h4>StrReplace</h4>
+
+      <p><strong>Purpose:</strong> Surgical edits without rewriting whole files.</p>
+
+      <pre><code>def tool_str_replace(path: str, old_string: str, new_string: str) -&gt; dict:
+    text = open(path, &quot;r&quot;, encoding=&quot;utf-8&quot;).read()
+    count = text.count(old_string)
+    if count == 0:
+        raise ValueError(&quot;old_string not found&quot;)
+    if count &gt; 1:
+        raise ValueError(&quot;old_string not unique; include more context lines&quot;)
+    new_text = text.replace(old_string, new_string, 1)
+    open(path, &quot;w&quot;, encoding=&quot;utf-8&quot;).write(new_text)
+    return {&quot;replacements&quot;: 1}</code></pre>
+
+      <p><strong>Uniqueness constraint</strong> prevents silent multi-site corruption—forces the model to widen context until the match is singular.</p>
+
+      <h4>Grep</h4>
+
+      <p><strong>Purpose:</strong> Fast content search.</p>
+
+      <pre><code>def tool_grep(pattern: str, path: str = &quot;.&quot;, glob: str | None = None) -&gt; str:
+    cmd = [&quot;rg&quot;, &quot;--line-number&quot;, &quot;--color&quot;, &quot;never&quot;, pattern, path]
+    if glob:
+        cmd = [&quot;rg&quot;, &quot;--glob&quot;, glob] + cmd[1:]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    return proc.stdout + proc.stderr</code></pre>
+
+      <p><strong>Policies:</strong> prefer <code>rg</code>; fallback to Python <code>re</code> scan if <code>rg</code> missing.</p>
+
+      <h4>Shell</h4>
+
+      <p><strong>Purpose:</strong> Run build/test/CLI tools.</p>
+
+      <pre><code>def tool_shell(command: str, cwd: str | None = None, timeout: int = 120) -&gt; dict:
+    proc = subprocess.run(
+        command,
+        shell=True,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    return {&quot;exit_code&quot;: proc.returncode, &quot;stdout&quot;: proc.stdout, &quot;stderr&quot;: proc.stderr}</code></pre>
+
+      <p><strong>Policies:</strong> never run raw model-provided shell unsandboxed in multi-tenant setups—use <strong>command allowlists</strong>, <strong>containers</strong>, or <strong>no-shell</strong> mode for untrusted models.</p>
+
+      <h3>4.2 Enhanced set (+8 tools)</h3>
+
+      <h4>Glob</h4>
+
+      <pre><code>def tool_glob(pattern: str, root: str = &quot;.&quot;) -&gt; list[str]:
+    return [str(p) for p in Path(root).glob(pattern)][:500]</code></pre>
+
+      <p>Cap matches; return <code>truncated</code> flag.</p>
+
+      <h4>SemanticSearch</h4>
+
+      <p><strong>Implementation outline:</strong></p>
+
+      <ol>
+        <li>Chunk workspace files (512–1024 tokens with overlap).</li>
+        <li>Embed chunks with a <strong>small embedding model</strong> (<code>sentence-transformers</code>, <code>text-embedding-3-small</code>-class API, etc.).</li>
+        <li>Store in <strong>vector store</strong> (LanceDB, Chroma, sqlite-vss, pgvector).</li>
+        <li>Query: embed user string → top-k chunks → return paths + snippets + scores.</li>
+      </ol>
+
+      <p>Refresh index on file watcher events or periodic cron.</p>
+
+      <h4>Task / Subagent</h4>
+
+      <p>Run an <strong>isolated sub-session</strong>: fresh transcript prefix (goal + constraints), smaller max steps, cheaper model optional. Return only <strong>summary + artifact paths</strong> to parent to save parent context—mirrors delegation patterns in production assistants.</p>
+
+      <h4>WebSearch</h4>
+
+      <p>Thin wrapper around Brave / SerpAPI / etc.; return ranked snippets with citations.</p>
+
+      <h4>WebFetch</h4>
+
+      <p>HTTP GET with <strong>HTML→markdown</strong> cleanup (readability); enforce robots, rate limits, and SSRF blocks (<code>127.0.0.1</code>, metadata IPs).</p>
+
+      <h4>ReadLints</h4>
+
+      <p>Parse <code>read_lints(paths=[...])</code> by calling <strong>LSP</strong> <code>textDocument/diagnostic</code> or running <code>ruff check</code>, <code>eslint</code>, etc.; normalize to <code>{file, line, col, message, code}</code>.</p>
+
+      <h4>TodoWrite</h4>
+
+      <p>Structured checklist stored server-side; injected back into context each turn—helps weak models track multi-step plans without drifting.</p>
+
+      <h4>AskQuestion</h4>
+
+      <p>Blocking UI prompt in IDE: presents choices to user; resumes transcript when answered—bridges ambiguity without hallucinating requirements.</p>
+
+      <h3>4.3 Tool schema design</h3>
+
+      <p>Models read <strong>tool descriptions</strong> like APIs read docstrings—optimize for <strong>when to use</strong>, <strong>inputs</strong>, and <strong>failure modes</strong>.</p>
+
+      <p><strong>Template:</strong></p>
+
+      <pre><code>{
+  &quot;name&quot;: &quot;str_replace&quot;,
+  &quot;description&quot;: &quot;Replace exactly one occurrence of old_string with new_string in path. old_string must match uniquely; include 3-5 lines of surrounding context if needed. Prefer this over Write for small edits.&quot;,
+  &quot;parameters&quot;: {
+    &quot;type&quot;: &quot;object&quot;,
+    &quot;properties&quot;: {
+      &quot;path&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Workspace-relative file path.&quot; },
+      &quot;old_string&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Exact literal substring to replace once.&quot; },
+      &quot;new_string&quot;: { &quot;type&quot;: &quot;string&quot;, &quot;description&quot;: &quot;Replacement literal.&quot; }
+    },
+    &quot;required&quot;: [&quot;path&quot;, &quot;old_string&quot;, &quot;new_string&quot;]
+  }
+}</code></pre>
+
+      <p><strong>Principles:</strong></p>
+
+      <ul>
+        <li><strong>Positive routing:</strong> “Use Read before editing unknown files.”</li>
+        <li><strong>Disambiguation:</strong> StrReplace uniqueness rule spelled out explicitly.</li>
+        <li><strong>Boundaries:</strong> Shell—allowed commands or forbidden prefixes.</li>
+        <li><strong>Output hints:</strong> “Returns numbered source lines like <code>12|</code> prefix.”</li>
+      </ul>
+
+      <hr />
+    </section>
+
+    <section id="context-management">
+      <h2>5. Context Management</h2>
+
+      <h3>5.1 Prompt structure</h3>
+
+      <p>Treat context as <strong>layers</strong> concatenated in a fixed template:</p>
+
+      <pre class="diagram"><code>┌────────────────────────────────────────────────────────────────┐
+│ SYSTEM INSTRUCTIONS (~5k tokens target, configurable)          │
+│  identity, safety, tool grammar, coding standards, examples    │
+└────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ TOOL DEFINITIONS (~1-3k tokens depending on tool count/detail) │
+└────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ WORKSPACE / IDE SNAPSHOT (~1-3k tokens, refreshed frequently)  │
+│  root path, open files, diagnostics digest, git branch           │
+└────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ LONG-RANGE MEMORY / SUMMARY (optional, bounded)                │
+└────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ CONVERSATION HISTORY (grows unbounded without trimming)        │
+│  prior user + assistant + tool blocks                           │
+└────────────────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────┐
+│ CURRENT USER MESSAGE (variable)                                │
+└────────────────────────────────────────────────────────────────┘</code></pre>
+
+      <p><strong>Always present:</strong> system block + tool defs + latest user message (subject to token budget). <strong>Refreshed often:</strong> IDE snapshot (cursor moves, errors update). <strong>Risk:</strong> history consumes everything.</p>
+
+      <h3>5.2 Context window math</h3>
+
+      <p>Example <strong>128k-token</strong> window:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Slice</th>
+              <th>Tokens</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>System + tools</td>
+              <td>~6–8k</td>
+              <td>Mostly fixed per deployment</td>
+            </tr>
+            <tr>
+              <td>Workspace snapshot</td>
+              <td>~1–3k</td>
+              <td>Expand cautiously</td>
+            </tr>
+            <tr>
+              <td>Reserved for completion</td>
+              <td>~8–16k</td>
+              <td>Model needs output space</td>
+            </tr>
+            <tr>
+              <td><strong>Remaining for history</strong></td>
+              <td>~100–110k</td>
+              <td>Seems huge until you paste logs</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p><strong>Burn rate:</strong> a single large <code>Read</code> of a generated log may inject <strong>10–50k tokens</strong> in one tool result. Three verbose iterations → context crisis.</p>
+
+      <p><strong>Fast exhaustion symptoms:</strong> model forgets earlier constraints, repeats completed steps, omits imports—often fixed by <strong>trimming</strong>, not by “buying a bigger model.”</p>
+
+      <h3>5.3 Trimming strategies</h3>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Strategy</th>
+              <th>Behavior</th>
+              <th>Risk</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>FIFO drop</strong></td>
+              <td>Drop oldest conversation turns until under budget</td>
+              <td>Loses original user requirements</td>
+            </tr>
+            <tr>
+              <td><strong>Summarize middle</strong></td>
+              <td>Compress turns 1…k into bullet summary</td>
+              <td>Summary errors compound</td>
+            </tr>
+            <tr>
+              <td><strong>Keep anchors</strong></td>
+              <td>Always retain first user message + latest N turns</td>
+              <td>Good default</td>
+            </tr>
+            <tr>
+              <td><strong>Pin task artifacts</strong></td>
+              <td>Keep latest successful test/lint output</td>
+              <td>Surprisingly effective</td>
+            </tr>
+            <tr>
+              <td><strong>Never trim system</strong></td>
+              <td>Hard rule</td>
+              <td>Stability across turns</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p><strong>Recommended hybrid:</strong></p>
+
+      <pre><code>budget = context_limit - completion_reserve - safety_margin
+keep_fixed_blocks(system, tools, snapshot)
+trim_history_fifo_except(
+    pinned=[first_user_message, last_k_turns],
+    summarizer=optional_llm_or_heuristic,
+)</code></pre>
+
+      <h3>5.4 Subagent delegation as context management</h3>
+
+      <p>Parent transcript stores <strong>only</strong>:</p>
+
+      <ul>
+        <li>delegation instruction</li>
+        <li>subagent <strong>final summary</strong></li>
+        <li>paths to artifacts</li>
+      </ul>
+
+      <p>All intermediate reads/greps stay in the child session—this is the primary way production systems simulate “unlimited attention” without exceeding windows.</p>
+
+      <p><strong>How delegation works in practice:</strong> the parent model (or harness) emits a <strong>Task</strong>-style tool call with a goal, file allowlist, and budgets (<code>max_steps</code>, <code>max_tokens</code>, optional model override). The host spawns a <strong>child</strong> session with a fresh system prompt and a truncated prefix: the task text plus any pins the parent chose (e.g. error snippets). The child runs the same Tool Runtime loop until it finishes, hits budget, or escalates. Only the child’s <strong>final message</strong> and <strong>artifact paths</strong> (plus structured metadata: duration, exit reason) are appended to the parent transcript as a tool result. Parent never sees intermediate token noise—so the parent’s window stays small while the child may burn tens of thousands of tokens on exploration. Guardrails: pass <strong>policies</strong> down (same workspace root, stricter shell on cheap models), and require the child to return <strong>verifiable</strong> outputs (diff summary, test command run) so the parent can sanity-check before merging.</p>
+
+      <hr />
+    </section>
+
+    <section id="the-feedback-loop">
+      <h2>6. The Feedback Loop</h2>
+
+      <p>Feedback loops convert <strong>one-shot generation</strong> into <strong>convergent refinement</strong>.</p>
+
+      <h3>6.1 Linter loop</h3>
+
+      <p><strong>Flow:</strong> edit → <code>ReadLints</code> (or LSP pull) → if issues, model proposes patch → repeat.</p>
+
+      <p><strong>Implementation:</strong></p>
+
+      <pre><code>for i in range(3):
+    lint_messages = read_lints.changed_files()
+    if not lint_messages:
+        break
+    inject_observation(format_lints(lint_messages))
+    continue_generation()
+else:
+    mark_partial_success()</code></pre>
+
+      <p><strong>Tips:</strong> cap diagnostics per file; dedupe identical messages; sort by severity.</p>
+
+      <h3>6.2 Test loop</h3>
+
+      <pre><code>for i in range(3):
+    test_output = shell(&quot;pytest -q&quot;)  # or project-specific
+    inject_observation(test_output)
+    if exit_code == 0:
+        break
+    continue_generation()</code></pre>
+
+      <p>Provide <strong>structured excerpt</strong> (last N lines + failing test names), not necessarily full 50k log unless needed.</p>
+
+      <h3>6.3 User feedback loop</h3>
+
+      <p>Implicitly active whenever the user replies—“that broke prod”, “use pathlib”—no extra machinery besides conversation append.</p>
+
+      <p>Treat user messages as <strong>first-class observations</strong>: they override stale assumptions in the transcript, steer tool choice (“don’t use shell, use the patch tool”), and provide <strong>acceptance criteria</strong> that no linter encodes. Product-wise, wire <strong>lightweight affordances</strong>—inline comments on a diff, thumbs up/down on a rollout, or structured “what went wrong?” prompts—so feedback is easy to give; feed that text back on the next turn as a normal user role. For reliability, <strong>explicitly pin</strong> user corrections in the context template (“User constraint: …”) so trimming does not drop them. In multi-step threads, periodically <strong>mirror</strong> the agreed goal in the assistant summary so drift is visible to both human and model <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+
+      <h3>6.4 Accuracy impact (illustrative)</h3>
+
+      <p>Rough <strong>engineering-order</strong> jumps when loops are wired correctly—your mileage varies by task and base model:</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Setup</th>
+              <th>Effective reliability (informal)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Single-shot generation</td>
+              <td>~80% task completion</td>
+            </tr>
+            <tr>
+              <td>+ linter loop</td>
+              <td>~90%</td>
+            </tr>
+            <tr>
+              <td>+ targeted tests</td>
+              <td>~95%</td>
+            </tr>
+            <tr>
+              <td>+ both + conversational clarification</td>
+              <td>~98%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>These numbers represent <strong>product-feel</strong>, not formal benchmarks: they encode reduced catastrophic merges and fewer broken imports.</p>
+
+      <hr />
+    </section>
+
+    <section id="what-requires-a-model-vs-whats-engineering">
+      <h2>7. What Requires a Model vs What's Engineering</h2>
+
+      <h3>7.1 Pure engineering (no neural net required)</h3>
+
+      <ul>
+        <li>Tool Runtime (parse, validate, dispatch, timeouts, retries, parallelism)</li>
+        <li>Filesystem operations, sandboxing, process isolation</li>
+        <li>Shell execution policies (allowlists, cgroup limits)</li>
+        <li>Semantic index pipelines (embedding + vector DB refresh jobs)</li>
+        <li>Context assembly, trimming, summarization schedulers</li>
+        <li>IDE/UI glue (diff previews, apply-patch UX, auth)</li>
+        <li>Logging, tracing, cost accounting</li>
+        <li>Subagent process orchestration (spawn worker sessions)</li>
+      </ul>
+
+      <p>These pieces must be <strong>correct</strong>; bugs here destroy trust regardless of model quality.</p>
+
+      <h3>7.2 Requires a model</h3>
+
+      <ul>
+        <li>Intent recognition under ambiguity</li>
+        <li>Tool selection among overlapping options</li>
+        <li>Code synthesis conforming to unstated conventions <strong>when examples are sparse</strong></li>
+        <li>Planning decomposition (“what order should edits happen?”)</li>
+        <li>Tone, audience adaptation, knowing <strong>when to stop</strong></li>
+        <li>Self-correction <strong>given error text</strong> (mapping compiler traceback → plausible fix)</li>
+      </ul>
+
+      <h3>7.3 Key insight — PROCESS.md is not code</h3>
+
+      <p>Behavioral specs and decision trees (like those in <a href="../process.html"><code>PROCESS.md</code></a>) <strong>look</strong> executable—they resemble nested <code>if</code> statements. In practice, predicates such as “user tone is casual” or “this change is risky” require <strong>semantic judgments</strong> over noisy natural language and tacit cultural context.</p>
+
+      <p>So:</p>
+
+      <ul>
+        <li>You <strong>can</strong> implement guardrails in engineering (<strong>regex</strong>, <strong>static analysis</strong>, <strong>blocked paths</strong>).</li>
+        <li>You <strong>cannot</strong> cheaply replace <strong>open-ended classification</strong> with rules without regressions.</li>
+      </ul>
+
+      <p><strong>It’s turtles all the way down:</strong> until each leaf predicate is purely mechanical, another model—or human—does judgment calls.</p>
+
+      <hr />
+    </section>
+
+    <section id="working-with-weak-models">
+      <h2>8. Working With Weak Models</h2>
+
+      <p>Weak models fail in predictable ways: malformed JSON, wrong tool choice, skipping verification, drifting task focus—often worsened by aggressive quantization on edge devices <a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a>.</p>
+
+      <p><strong>Core mitigation:</strong> <strong>trade compute for quality</strong>—more turns, smaller tasks, stronger validation, mandatory checks (grep-before-edit), summarizing parent contexts, and delegation (<code>Task</code>) so each invocation stays narrow. Shrink the <strong>action space</strong> (fewer tools exposed per step), require <strong>citations</strong> in assistant text that point to tool results, and lower <strong>parallelism</strong> so ordering mistakes are easier to catch.</p>
+
+      <p>For patterns (speculative decoding isn’t enough—system design matters), worked algorithms, and checklists, read <strong><a href="weak-model-strategies.html">Weak Model Strategies</a></strong> in full; that companion doc cross-references concrete prompt patterns, harness tweaks, and when to escalate model size vs fix the loop.</p>
+
+      <hr />
+    </section>
+
+    <section id="closing-checklist-minimal-viable-product">
+      <h2>Closing checklist — minimal viable product</h2>
+
+      <ol>
+        <li>Pick inference backend + model size you can sustain.</li>
+        <li>Implement Tool Runtime loop with schemas + error propagation.</li>
+        <li>Ship <strong>Read / Write / StrReplace / Grep / Shell</strong> with conservative policies.</li>
+        <li>Add context template + trimming + IDE snapshot.</li>
+        <li>Wire <strong>ReadLints + one test command</strong> into bounded loops.</li>
+        <li>Log transcripts; iterate prompts from real failures.</li>
+      </ol>
+
+      <p>Once stable, expand tools (SemanticSearch, WebFetch, subagents) based on measured bottlenecks—not hypothetical completeness.</p>
+
+      <hr />
+    </section>
+
+    <section id="next-step-the-recursive-orchestrator">
+      <h2>Next Step: The Recursive Orchestrator</h2>
+
+      <p>This guide builds a flat single-agent system. For complex tasks that exceed what a single agent loop can handle, the next step is a <strong>recursive orchestrator</strong> — an agent that decomposes tasks and spawns sub-agents, each with their own context window and specialized role.</p>
+
+      <ul>
+        <li><strong><a href="../orchestrator/architecture.html">Orchestrator Architecture</a></strong> — how the orchestrator delegates, role prompts, depth limits</li>
+        <li><strong><a href="../orchestrator/evaluation.html">Orchestrator Evaluation</a></strong> — how to measure whether orchestration improves over the flat system</li>
+        <li><strong><a href="../orchestrator/implementation.html">Orchestrator Implementation</a></strong> — extends this guide with the orchestrator layer in ~680 lines of Python</li>
+      </ul>
+
+      <hr />
+    </section>
+
+    <section id="sources">
+      <h2>Sources</h2>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Source ID</th>
+              <th>Short title</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a href="https://arxiv.org/abs/1508.07947"><code>[BPE-2016]</code></a></td>
+              <td>Neural machine translation with subword units (BPE tokenizer)</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a></td>
+              <td>Training language models to follow instructions with human feedback</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2106.09685"><code>[LORA-2021]</code></a></td>
+              <td>LoRA: low-rank adaptation of large language models</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2307.09288"><code>[LLAMA2-2023]</code></a></td>
+              <td>Llama 2: open foundation and fine-tuned chat models</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2407.21783"><code>[LLAMA3-2024]</code></a></td>
+              <td>The Llama 3 herd of models</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a></td>
+              <td>Qwen2 technical report</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a></td>
+              <td>Mistral 7B</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2210.17323"><code>[GPTQ-2023]</code></a></td>
+              <td>GPTQ: accurate post-training quantization for generative pretrained transformers</td>
+            </tr>
+            <tr>
+              <td><a href="https://github.com/ggerganov/llama.cpp"><code>[LLAMA-CPP]</code></a></td>
+              <td>llama.cpp (GGUF inference stack)</td>
+            </tr>
+            <tr>
+              <td><a href="https://arxiv.org/abs/2309.06180"><code>[VLLM-2023]</code></a></td>
+              <td>PagedAttention / vLLM serving</td>
+            </tr>
+            <tr>
+              <td><a href="https://ollama.com"><code>[OLLAMA]</code></a></td>
+              <td>Ollama (local LLM runtime)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="references">
+        <h3>Further Reading</h3>
+        <ul>
+          <li><a href="https://arxiv.org/abs/1508.07947">Neural Machine Translation of Rare Words with Subword Units</a> — BPE-style tokenization assumed for <code>generate(prompt_tokens)</code>.</li>
+          <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — instruction following, tool traces, and feedback-loop behavior.</li>
+          <li><a href="https://arxiv.org/abs/2106.09685">LoRA: Low-Rank Adaptation of Large Language Models</a> — lightweight fine-tuning for stable tool JSON.</li>
+          <li><a href="https://arxiv.org/abs/2307.09288">Llama 2: Open Foundation and Fine-Tuned Chat Models</a> — CodeLlama / family context for model choice.</li>
+          <li><a href="https://arxiv.org/abs/2407.21783">The Llama 3 Herd of Models</a> — ecosystem and instruction following at scale.</li>
+          <li><a href="https://arxiv.org/abs/2407.10671">Qwen2 Technical Report</a> — structured output and coding benchmarks.</li>
+          <li><a href="https://arxiv.org/abs/2310.06825">Mistral 7B</a> — efficient architectures and latency/quality tradeoffs.</li>
+          <li><a href="https://arxiv.org/abs/2210.17323">GPTQ: Accurate Post-Training Quantization</a> — quantization effects on weak models and JSON reliability.</li>
+          <li><a href="https://github.com/ggerganov/llama.cpp">llama.cpp — LLM inference in C/C++</a> — portable local inference stack.</li>
+          <li><a href="https://arxiv.org/abs/2309.06180">Efficient Memory Management for Large Language Model Serving with PagedAttention</a> — vLLM / serving-focused inference.</li>
+          <li><a href="https://ollama.com">Ollama</a> — packaged local runtime for development.</li>
+          <li><a href="https://github.com/BurntSushi/ripgrep">ripgrep</a> — fast search backing the Grep tool.</li>
+          <li><a href="https://docs.astral.sh/ruff/">Ruff</a> — Python linting in ReadLints paths.</li>
+          <li><a href="https://pylint.readthedocs.io/">Pylint</a> — alternative Python linter integration.</li>
+          <li><a href="https://docs.pytest.org/">pytest</a> — test runner for feedback loops.</li>
+          <li><a href="https://arxiv.org/abs/1808.06226">SentencePiece: A simple and language independent subword tokenizer</a> — tokenizer training library cited for vocabularies.</li>
+          <li><a href="https://www.sbert.net/">Sentence Transformers</a> — embedding models for optional SemanticSearch.</li>
+        </ul>
+      </div>
+
+      <p>See <a href="../audit/sources.html">audit/sources.html</a> for full citations, URLs, and additional references.</p>
+    </section>
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>

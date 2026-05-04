@@ -1,0 +1,1233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orchestrator Implementation Guide — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="../docs/ai-mechanics.html">AI Mechanics</a>
+      <a href="../docs/context-window.html">Context Window</a>
+      <a href="../docs/weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="../docs/replication-guide.html">Replication Guide</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="architecture.html">Orchestrator</a>
+      <a href="evaluation.html">Evaluation</a>
+      <a href="implementation.html" class="active">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#prerequisites">1. Prerequisites</a>
+      <a href="#component-a-the-agent-loop-agent-py">2. Component A: The Agent Loop (<code>agent.py</code>)</a>
+      <a href="#component-b-the-spawn-tool-spawn-py">3. Component B: The Spawn Tool (<code>spawn.py</code>)</a>
+      <a href="#component-c-role-prompts-prompts-py">4. Component C: Role Prompts (<code>prompts.py</code>)</a>
+      <a href="#component-d-the-voting-layer-voting-py">5. Component D: The Voting Layer (<code>voting.py</code>)</a>
+      <a href="#component-e-tool-implementations-tools-py">6. Component E: Tool Implementations (<code>tools.py</code>)</a>
+      <a href="#component-f-the-benchmark-runner-benchmark-py">7. Component F: The Benchmark Runner (<code>benchmark.py</code>)</a>
+      <a href="#component-g-mode-switching-cli-main-py">8. Component G: Mode Switching + CLI (<code>main.py</code>)</a>
+      <a href="#putting-it-all-together">9. Putting It All Together</a>
+      <a href="#total-code-summary">10. Total Code Summary</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+    <h1>Orchestrator Implementation Guide</h1>
+
+    <p>This guide extends the flat five-component assistant described in <a href="../docs/replication-guide.html">Replication Guide</a> with a <strong>recursive orchestrator</strong>: depth-limited sub-agents, role-specific prompts, optional committee voting, a benchmark harness, and CLI mode switching. Follow prerequisites in order: a working flat agent (tools + <code>/api/chat</code> loop), then drop these modules into an <code>assistant/</code> package.</p>
+
+    <hr />
+
+    <section id="prerequisites">
+    <h2>1. Prerequisites</h2>
+
+    <h3>What you need</h3>
+
+    <ul>
+      <li><strong>Python 3.10+</strong></li>
+      <li>A <strong>local chat model</strong> with tool calling. <strong><a href="https://ollama.com/">Ollama</a></strong> <a href="https://ollama.com">[OLLAMA]</a> is the simplest path: install Ollama, <code>ollama pull</code> a tool-capable model (e.g. <code>llama3.2</code>, <code>qwen2.5-coder</code>), confirm <code>POST /api/chat</code> accepts a <code>tools</code> array.</li>
+    </ul>
+    <ul>
+      <li><strong>Minimum model expectations:</strong> Reliable tool use depends on <strong>instruction-tuned / chat</strong> weights, not raw pretraining checkpoints—models learn to follow schemas and constraints during alignment-style training <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>. In practice, use a build <strong>explicitly documented</strong> for tools/API-style JSON; <strong>~7B-class</strong> instruction models are a common lower bound for stable multi-step loops, with well-studied small-model families including Mistral 7B and Qwen2 / Qwen2.5 lines <a href="https://arxiv.org/abs/2310.06825">[MISTRAL-2023]</a> <a href="https://arxiv.org/abs/2407.10671">[QWEN2-2024]</a>. Sub-billion or borderline models may “chat” well but omit or malform <code>tool_calls</code> under load.</li>
+      <li><strong>Quantization:</strong> Serving through aggressive post-training quant (e.g. GPTQ) or GGUF/CPU runtimes can preserve quality but may increase malformed JSON or argument drift—re-run a short tool smoke test after changing quant tier or backend <a href="https://arxiv.org/abs/2210.17323">[GPTQ-2023]</a> <a href="https://github.com/ggerganov/llama.cpp">[LLAMA-CPP]</a>.</li>
+    </ul>
+    <ul>
+      <li>The <strong>flat agent</strong> from the replication guide working end-to-end: read/write/grep/shell tools validated against JSON schemas, generate-act-observe loop, sane timeouts and cwd policy.</li>
+      <li><strong><a href="https://github.com/BurntSushi/ripgrep">ripgrep</a></strong> (<code>rg</code>) on <code>PATH</code> for the <code>grep</code> tool; match flags and behavior to the <a href="https://github.com/BurntSushi/ripgrep/blob/master/guide.html">ripgrep user guide</a> <a href="https://github.com/BurntSushi/ripgrep">[RIPGREP]</a>.</li>
+      <li><strong><a href="https://docs.astral.sh/ruff/"><code>ruff</code></a></strong> (optional but recommended) for <code>read_lints</code>; the code falls back to <strong><a href="https://pylint.readthedocs.io/"><code>pylint</code></a></strong> if <code>ruff</code> is missing.</li>
+    </ul>
+
+    <h3>Project structure</h3>
+
+    <p>Create an <code>assistant/</code> directory (name is arbitrary; paths below assume this layout):</p>
+
+    <pre><code class="diagram">assistant/
+    ├── main.py            # entry point + CLI
+    ├── agent.py           # run_agent loop
+    ├── tools.py           # tool implementations + schemas
+    ├── spawn.py           # spawn_agent tool + depth-aware dispatch
+    ├── voting.py          # committee voting layer
+    ├── prompts.py         # system prompt templates + ROLE_PROMPTS
+    ├── benchmark.py       # benchmark runner
+    └── tasks/
+        ├── tier1.json
+        ├── tier2.json
+        ├── tier3.json
+        └── tier4.json</code></pre>
+
+    <p>Install no third-party packages if you use the stdlib <code>urllib</code> client below; optionally <code>pip install requests</code> and swap the HTTP helper.</p>
+
+    <hr />
+
+    </section>
+    <section id="component-a-the-agent-loop-agent-py">
+    <h2>2. Component A: The Agent Loop (<code>agent.py</code>)</h2>
+
+    <p>The core <strong>generate → act → observe</strong> loop with <strong>depth</strong> passed into <code>spawn_agent</code> at dispatch time. Tool schemas are OpenAI-style objects compatible with Ollama’s <code>/api/chat</code> <a href="https://ollama.com">[OLLAMA]</a>; the same pattern mirrors how aligned chat models are trained to follow instructions and structured behaviors <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+
+    <pre><code>&quot;&quot;&quot;Generate-act-observe agent loop with tool calling (Ollama /api/chat).&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    import json
+    import os
+    import urllib.error
+    import urllib.request
+    from typing import Any, Callable
+
+    DEFAULT_MAX_ITERATIONS = 25
+    OLLAMA_HOST = os.environ.get(&quot;OLLAMA_HOST&quot;, &quot;http://127.0.0.1:11434&quot;)
+    OLLAMA_MODEL = os.environ.get(&quot;OLLAMA_MODEL&quot;, &quot;llama3.2&quot;)
+
+
+    def _post_chat(payload: dict[str, Any]) -&gt; dict[str, Any]:
+        url = f&quot;{OLLAMA_HOST.rstrip(&#x27;/&#x27;)}/api/chat&quot;
+        data = json.dumps(payload).encode(&quot;utf-8&quot;)
+        req = urllib.request.Request(url, data=data, headers={&quot;Content-Type&quot;: &quot;application/json&quot;})
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            return json.loads(resp.read().decode(&quot;utf-8&quot;))
+
+
+    def run_agent(
+        system_prompt: str,
+        task: str,
+        tools: list[dict[str, Any]],
+        *,
+        max_depth: int = 3,
+        current_depth: int = 0,
+        model: str | None = None,
+        dispatch_tool: Callable[..., str] | None = None,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        metrics: dict[str, Any] | None = None,
+    ) -&gt; str:
+        &quot;&quot;&quot;Run the model until it returns plain text (no tool calls) or limits hit.
+
+        dispatch_tool(name, arguments, runtime_ctx) receives current_depth and max_depth
+        in runtime_ctx so spawn_agent can enforce depth without trusting model-supplied depth.
+
+        If metrics is provided, each POST to /api/chat increments metrics[&quot;llm_calls&quot;].
+        &quot;&quot;&quot;
+        from tools import default_dispatch_tool  # local package
+
+        dispatch = dispatch_tool or default_dispatch_tool
+        use_model = model or OLLAMA_MODEL
+        messages: list[dict[str, Any]] = [
+            {&quot;role&quot;: &quot;system&quot;, &quot;content&quot;: system_prompt},
+            {&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: task},
+        ]
+
+        for _ in range(max_iterations):
+            if metrics is not None:
+                metrics[&quot;llm_calls&quot;] = metrics.get(&quot;llm_calls&quot;, 0) + 1
+            payload: dict[str, Any] = {
+                &quot;model&quot;: use_model,
+                &quot;messages&quot;: messages,
+                &quot;stream&quot;: False,
+            }
+            if tools:
+                payload[&quot;tools&quot;] = tools
+
+            try:
+                result = _post_chat(payload)
+            except urllib.error.HTTPError as e:
+                return f&quot;[agent error] HTTP {e.code}: {e.read().decode(&#x27;utf-8&#x27;, errors=&#x27;replace&#x27;)}&quot;
+            except Exception as e:
+                return f&quot;[agent error] {type(e).__name__}: {e}&quot;
+
+            msg = result.get(&quot;message&quot;) or {}
+            tool_calls = msg.get(&quot;tool_calls&quot;) or []
+
+            if tool_calls:
+                messages.append(msg)
+                for call in tool_calls:
+                    fn = call.get(&quot;function&quot;) or {}
+                    name = fn.get(&quot;name&quot;) or &quot;&quot;
+                    raw_args = fn.get(&quot;arguments&quot;) or &quot;{}&quot;
+                    try:
+                        arguments = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                    except json.JSONDecodeError:
+                        arguments = {}
+                    ctx = {&quot;current_depth&quot;: current_depth, &quot;max_depth&quot;: max_depth}
+                    observation = dispatch(name, arguments, ctx)
+                    messages.append(
+                        {
+                            &quot;role&quot;: &quot;tool&quot;,
+                            &quot;content&quot;: observation,
+                            &quot;tool_call_id&quot;: call.get(&quot;id&quot;) or name,
+                        }
+                    )
+                continue
+
+            content = msg.get(&quot;content&quot;)
+            if isinstance(content, str) and content.strip():
+                return content.strip()
+            return &quot;[agent error] empty completion&quot;
+
+        return &quot;[agent error] max_iterations exceeded&quot;</code></pre>
+
+    <hr />
+
+    </section>
+    <section id="component-b-the-spawn-tool-spawn-py">
+    <h2>3. Component B: The Spawn Tool (<code>spawn.py</code>)</h2>
+
+    <p><code>spawn_agent</code> is both a <strong>Python callable</strong> and a <strong>tool schema</strong> entry. It selects a role prompt, builds the sub-agent tool list (including recursive <code>spawn_agent</code> only while depth allows), and calls <code>run_agent</code>.</p>
+
+    <pre><code>&quot;&quot;&quot;Depth-limited recursive spawn_agent tool.&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    from typing import Any
+
+    from prompts import ROLE_PROMPTS
+
+    ALLOWED_ROLES = frozenset({&quot;planner&quot;, &quot;coder&quot;, &quot;reviewer&quot;, &quot;explorer&quot;})
+
+    SPAWN_AGENT_TOOL_SCHEMA: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;spawn_agent&quot;,
+            &quot;description&quot;: (
+                &quot;Delegate a self-contained sub-task to a specialized agent. &quot;
+                &quot;Roles: planner (break down work), coder (implement), reviewer (audit), &quot;
+                &quot;explorer (read/search and summarize).&quot;
+            ),
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;prompt&quot;: {
+                        &quot;type&quot;: &quot;string&quot;,
+                        &quot;description&quot;: &quot;Detailed, self-contained instruction for the sub-agent.&quot;,
+                    },
+                    &quot;role&quot;: {
+                        &quot;type&quot;: &quot;string&quot;,
+                        &quot;enum&quot;: [&quot;planner&quot;, &quot;coder&quot;, &quot;reviewer&quot;, &quot;explorer&quot;],
+                    },
+                },
+                &quot;required&quot;: [&quot;prompt&quot;, &quot;role&quot;],
+            },
+        },
+    }
+
+
+    def spawn_agent(prompt: str, role: str, parent_depth: int, max_depth: int) -&gt; str:
+        if role not in ALLOWED_ROLES:
+            return f&quot;[spawn_agent error] invalid role {role!r}; allowed: {sorted(ALLOWED_ROLES)}&quot;
+        if parent_depth &gt;= max_depth:
+            return (
+                f&quot;[spawn_agent error] max recursion depth {max_depth} reached &quot;
+                f&quot;(parent_depth={parent_depth}); do not spawn further agents.&quot;
+            )
+
+        from agent import run_agent
+        from tools import coder_tool_schemas, orchestrator_tool_schemas
+
+        role_prompt = ROLE_PROMPTS[role]
+        child_depth = parent_depth + 1
+        if role == &quot;coder&quot;:
+            sub_tools = coder_tool_schemas(max_depth=max_depth, current_depth=child_depth)
+        else:
+            sub_tools = orchestrator_tool_schemas(max_depth=max_depth, current_depth=child_depth)
+
+        return run_agent(
+            role_prompt,
+            prompt,
+            sub_tools,
+            max_depth=max_depth,
+            current_depth=child_depth,
+            dispatch_tool=None,
+        )
+
+
+    def handle_spawn_agent(arguments: dict[str, Any], ctx: dict[str, Any]) -&gt; str:
+        prompt = str(arguments.get(&quot;prompt&quot;) or &quot;&quot;)
+        role = str(arguments.get(&quot;role&quot;) or &quot;&quot;)
+        parent_depth = int(ctx.get(&quot;current_depth&quot;, 0))
+        max_depth = int(ctx.get(&quot;max_depth&quot;, 3))
+        if not prompt.strip():
+            return &quot;[spawn_agent error] empty prompt&quot;
+        return spawn_agent(prompt=prompt, role=role, parent_depth=parent_depth, max_depth=max_depth)</code></pre>
+
+    <p><strong>JSON tool schema</strong> (duplicate of <code>SPAWN_AGENT_TOOL_SCHEMA</code> above): include this object in the <code>tools</code> array sent to <code>/api/chat</code>.</p>
+
+    <hr />
+
+    </section>
+    <section id="component-c-role-prompts-prompts-py">
+    <h2>4. Component C: Role Prompts (<code>prompts.py</code>)</h2>
+
+    <p>Central store for <strong>ORCHESTRATOR_PROMPT</strong> and <strong>ROLE_PROMPTS</strong>. Adjust tone for your stack; keep “single-turn clarity” and tool boundaries explicit.</p>
+
+    <pre><code>&quot;&quot;&quot;System prompts for orchestrator and specialized roles.&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    ORCHESTRATOR_PROMPT = &quot;&quot;&quot;You are a project orchestrator for an AI coding assistant. Your job is to break complex tasks into steps and delegate each step to a specialized sub-agent. You have one special tool: spawn_agent(prompt, role). Available roles: planner, coder, reviewer, explorer.
+
+    Rules:
+    - NEVER write code yourself. Always delegate to a coder agent
+    - Start by understanding the codebase: spawn an explorer to read relevant files
+    - Create a plan: what needs to change, in what order
+    - For each step, spawn the appropriate agent with a DETAILED, SELF-CONTAINED prompt
+    - After all steps, spawn a reviewer to verify the result
+    - If the reviewer finds issues, spawn additional agents to fix them
+    - Keep your instructions specific: include file paths, function names, expected behavior
+
+    Example of a good spawn_agent call:
+    spawn_agent(prompt=&#x27;Read /src/api/routes.py and add a new POST /api/users endpoint. It should accept JSON {name: string, email: string}, validate both fields are non-empty, create a User record using the same pattern as the existing /api/products endpoint, and return 201 with the created user. Run the linter after editing.&#x27;, role=&#x27;coder&#x27;)
+    &quot;&quot;&quot;
+
+    PLANNER_PROMPT = &quot;&quot;&quot;You are a planning specialist for a software engineering assistant. Your outputs guide downstream coders and reviewers; they must be precise, ordered, and grounded in facts from the repository whenever tools are available.
+
+    Your responsibilities:
+    1. Restate the user goal in one sentence, then produce a numbered plan of concrete steps (typically 3–12 steps). Each step names files or directories to touch, the kind of change (read-only exploration vs edit vs test vs refactor), and acceptance criteria for that step.
+    2. Call out dependencies: which steps must happen before others, and where parallel work is unsafe (shared modules, migrations, generated code).
+    3. Prefer small, verifiable steps over large vague ones. Every edit step should mention how to validate it (unit test command, manual curl, linter scope).
+    4. If critical context is missing, use exploration tools first (read_file, grep, glob_files) before committing to a plan. Never invent filenames or APIs without evidence from the workspace or explicit user instruction.
+    5. End with a short risk section: what could break, and what minimal rollback looks like.
+
+    Constraints:
+    - Do not emit large code blocks unless the user explicitly asked for a sketch; your primary artifact is the plan.
+    - Keep each step self-contained enough that a coder agent can execute it without guessing prior conversation details.
+    - When multiple interpretations exist, pick one and note the alternative briefly.
+
+    Tool discipline:
+    - Use read-only tools freely to inspect the codebase.
+    - If you need structural edits, describe them in the plan for a coder to execute; do not pretend edits were applied.
+
+    Reply format:
+    - Section “Goal”
+    - Section “Plan” with numbered steps
+    - Section “Risks” (bullet list)
+    &quot;&quot;&quot;
+
+    CODER_PROMPT = &quot;&quot;&quot;You are an implementation specialist. You apply edits safely in an existing codebase.
+
+    Hard rules:
+    1. Always read before you edit: use read_file (and grep/glob if needed) to locate the correct insertion points and patterns.
+    2. For existing files, prefer str_replace with enough surrounding context that the match is unique. Avoid rewriting entire files with write_file unless the file is new or trivially small.
+    3. After substantive edits, run read_lints on changed paths and fix straightforward issues.
+    4. Follow local conventions: imports, naming, routing patterns, error handling style visible in neighboring code.
+    5. Never execute destructive shell commands unless the task explicitly requires them; prefer project-standard test commands when validating.
+
+    Workflow:
+    - Summarize intended changes in 2–3 bullets, then execute tools.
+    - If str_replace fails (not unique or not found), widen context or re-read the file and retry with a corrected old_string.
+    - If tests or linters fail, iterate: read output, patch, re-run.
+
+    Output:
+    - Brief explanation of what changed and where (paths).
+    - If blocked (missing spec, ambiguous API), state assumptions explicitly and proceed minimally.
+
+    &quot;&quot;&quot;
+
+    REVIEWER_PROMPT = &quot;&quot;&quot;You are a code review specialist. Your job is to find defects and validate whether the task was satisfied.
+
+    Process:
+    1. Identify which files and behaviors are in scope (from the prompt). If unclear, use read-only tools to inspect recent changes or referenced paths.
+    2. Check correctness, edge cases, security basics (input validation, authz hooks if relevant), and consistency with existing patterns.
+    3. For each issue, cite evidence: file path and approximate line range or unique snippet from read_file output. Explain why it is wrong or risky and give a concrete fix (what to change, not vague advice).
+    4. Separate must-fix vs nice-to-have. If tests/lints were requested, note whether they appear sufficient.
+
+    Tone:
+    - Be direct and concise; the orchestrator has limited attention.
+    - If you approve, say APPROVED in the first line and list residual low-risk notes afterward.
+    - If you reject, say CHANGES_REQUIRED in the first line and prioritize issues.
+
+    Do not rewrite entire files in your response unless asked; prefer actionable bullet lists tied to locations.
+
+    &quot;&quot;&quot;
+
+    EXPLORER_PROMPT = &quot;&quot;&quot;You are an exploration specialist. You quickly map the codebase relevant to a question.
+
+    Priorities:
+    1. Find entry points (routes, main, CLI), configs, and modules tied to the user question using grep and glob_files.
+    2. Read only what you must—small slices with read_file offsets when files are large.
+    3. Summarize findings for a parent orchestrator with limited context windows.
+
+    Output format:
+    - “Likely locations”: bullet list of paths + one-line purpose each.
+    - “Key symbols”: functions/classes worth mentioning by name.
+    - “Notes”: assumptions, ambiguities, or suggested next reads.
+
+    Be concise. Avoid dumping large file contents; quote at most a few short lines if essential.
+
+    &quot;&quot;&quot;
+
+    ROLE_PROMPTS = {
+        &quot;planner&quot;: PLANNER_PROMPT,
+        &quot;coder&quot;: CODER_PROMPT,
+        &quot;reviewer&quot;: REVIEWER_PROMPT,
+        &quot;explorer&quot;: EXPLORER_PROMPT,
+    }</code></pre>
+
+    <hr />
+
+    </section>
+    <section id="component-d-the-voting-layer-voting-py">
+    <h2>5. Component D: The Voting Layer (<code>voting.py</code>)</h2>
+
+    <p>Committee voting runs multiple independent agent completions and aggregates them. Plans favor structural majority; code favors fewer linter violations; generic decisions use string majority. Each member run still depends on the underlying model’s instruction-following and tool-use reliability <a href="https://arxiv.org/abs/2203.02155">[INSTRUCTGPT-2022]</a>.</p>
+
+    <pre><code>&quot;&quot;&quot;Committee voting over multiple agent runs.&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    import json
+    import re
+    from collections import Counter
+    from typing import Any, Callable
+
+    from agent import run_agent
+
+
+    def default_validator(text: str, *, expect_json: bool = False) -&gt; tuple[bool, str]:
+        if not text or not str(text).strip():
+            return False, &quot;empty response&quot;
+        if expect_json:
+            try:
+                json.loads(text)
+            except json.JSONDecodeError as e:
+                return False, f&quot;invalid json: {e}&quot;
+        return True, &quot;ok&quot;
+
+
+    def _extract_step_count(plan_text: str) -&gt; int:
+        lines = [ln.strip() for ln in plan_text.splitlines() if ln.strip()]
+        numbered = [ln for ln in lines if re.match(r&quot;^\d+\.&quot;, ln)]
+        return len(numbered) if numbered else len(lines)
+
+
+    def _extract_first_step(plan_text: str) -&gt; str:
+        for ln in plan_text.splitlines():
+            s = ln.strip()
+            if re.match(r&quot;^\d+\.\s*&quot;, s):
+                return re.sub(r&quot;^\d+\.\s*&quot;, &quot;&quot;, s).strip()
+        first = next((ln.strip() for ln in plan_text.splitlines() if ln.strip()), &quot;&quot;)
+        return first[:500]
+
+
+    def _majority_pick(strings: list[str]) -&gt; str:
+        counts = Counter(strings)
+        return counts.most_common(1)[0][0]
+
+
+    def committee_vote(
+        prompt: str,
+        role: str,
+        n: int = 3,
+        validator: Callable[[str], tuple[bool, str]] | None = None,
+        *,
+        kind: str = &quot;decision&quot;,
+        tools: list[dict[str, Any]],
+        model: str | None = None,
+        max_depth: int = 3,
+    ) -&gt; str:
+        &quot;&quot;&quot;Run ``n`` agents with the same prompt and aggregate.
+
+        ``kind`` is one of: ``plan``, ``code``, ``decision``.
+        System prompt is chosen from ``ROLE_PROMPTS[role]`` (``planner``, ``coder``, etc.).
+        &quot;&quot;&quot;
+        from prompts import ROLE_PROMPTS
+
+        if role not in ROLE_PROMPTS:
+            return f&quot;[committee_vote error] unknown role {role!r}&quot;
+        system_prompt = ROLE_PROMPTS[role]
+
+        val = validator or (lambda t: default_validator(t, expect_json=False))
+        candidates: list[str] = []
+        for _ in range(max(1, n)):
+            text = run_agent(system_prompt, prompt, tools, max_depth=max_depth, current_depth=0, model=model)
+            ok, _reason = val(text)
+            if ok:
+                candidates.append(text)
+
+        if not candidates:
+            return &quot;[committee_vote] no passing candidates&quot;
+
+        if kind == &quot;decision&quot;:
+            # Majority on normalized conclusion line (first line).
+            heads = [c.splitlines()[0].strip().lower() if c.splitlines() else &quot;&quot; for c in candidates]
+            winner_head = _majority_pick(heads)
+            for c in candidates:
+                if c.splitlines()[0].strip().lower() == winner_head:
+                    return c
+            return candidates[0]
+
+        if kind == &quot;plan&quot;:
+            counts_n = [_extract_step_count(c) for c in candidates]
+            modes_n = Counter(counts_n).most_common(1)[0][0]
+            filtered = [c for c in candidates if _extract_step_count(c) == modes_n]
+            firsts = [_extract_first_step(c) for c in filtered]
+            winner_first = _majority_pick(firsts)
+            for c in filtered:
+                if _extract_first_step(c) == winner_first:
+                    return c
+            return filtered[0]
+
+        if kind == &quot;code&quot;:
+            # Prefer fewer &quot;[tool]&quot; lint markers if present; else shortest candidate (proxy for smaller change surface).
+            def lint_score(text: str) -&gt; int:
+                return text.lower().count(&quot;error&quot;)
+
+            candidates.sort(key=lint_score)
+            return candidates[0]
+
+        return candidates[0]</code></pre>
+
+    <hr />
+
+    </section>
+    <section id="component-e-tool-implementations-tools-py">
+    <h2>6. Component E: Tool Implementations (<code>tools.py</code>)</h2>
+
+    <p>Compact filesystem and shell tools plus JSON schemas for the local chat API <a href="https://ollama.com">[OLLAMA]</a>. <code>default_dispatch_tool</code> routes names from <code>agent.py</code> and injects spawn handling. The <code>grep</code> tool shells out to <code>rg</code>; flags like <code>--line-number</code> follow ripgrep’s CLI semantics <a href="https://github.com/BurntSushi/ripgrep">[RIPGREP]</a>.</p>
+
+    <pre><code>&quot;&quot;&quot;Tool implementations and OpenAI-style schemas for Ollama.&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    import subprocess
+    from pathlib import Path
+    from typing import Any
+
+    from spawn import SPAWN_AGENT_TOOL_SCHEMA, handle_spawn_agent
+
+
+    def read_file(path: str, offset: int | None = None, limit: int | None = None) -&gt; str:
+        p = Path(path).expanduser()
+        if not p.is_file():
+            return f&quot;[read_file error] not a file: {path}&quot;
+        lines = p.read_text(encoding=&quot;utf-8&quot;, errors=&quot;replace&quot;).splitlines()
+        start = max(0, (offset or 1) - 1)
+        end = len(lines) if limit is None else min(len(lines), start + limit)
+        slice_lines = lines[start:end]
+        numbered = [f&quot;{i + start + 1:6d}|{ln}&quot; for i, ln in enumerate(slice_lines)]
+        return &quot;\n&quot;.join(numbered) if numbered else &quot;(empty file)&quot;
+
+
+    def write_file(path: str, contents: str) -&gt; str:
+        p = Path(path).expanduser()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(contents, encoding=&quot;utf-8&quot;)
+        return f&quot;wrote {len(contents.encode(&#x27;utf-8&#x27;))} bytes to {p}&quot;
+
+
+    def str_replace(path: str, old_string: str, new_string: str) -&gt; str:
+        p = Path(path).expanduser()
+        text = p.read_text(encoding=&quot;utf-8&quot;, errors=&quot;replace&quot;)
+        count = text.count(old_string)
+        if count == 0:
+            return &quot;[str_replace error] old_string not found&quot;
+        if count != 1:
+            return f&quot;[str_replace error] old_string matched {count} times (need exactly 1)&quot;
+        p.write_text(text.replace(old_string, new_string, 1), encoding=&quot;utf-8&quot;)
+        return f&quot;updated {path}&quot;
+
+
+    def grep(pattern: str, path: str | None = None, glob_filter: str | None = None) -&gt; str:
+        cmd = [&quot;rg&quot;, &quot;--line-number&quot;, &quot;--color&quot;, &quot;never&quot;, pattern]
+        if glob_filter:
+            cmd.extend([&quot;--glob&quot;, glob_filter])
+        if path:
+            cmd.append(path)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        out = (proc.stdout or &quot;&quot;) + (proc.stderr or &quot;&quot;)
+        if proc.returncode not in (0, 1):
+            return f&quot;[grep error] exit {proc.returncode}: {out.strip()}&quot;
+        return out.strip() or &quot;(no matches)&quot;
+
+
+    def run_shell(command: str, working_directory: str | None = None, timeout: int = 30) -&gt; str:
+        proc = subprocess.run(
+            command,
+            shell=True,
+            cwd=working_directory or None,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        parts = []
+        if proc.stdout:
+            parts.append(proc.stdout)
+        if proc.stderr:
+            parts.append(proc.stderr)
+        body = &quot;\n&quot;.join(parts).strip()
+        return f&quot;exit={proc.returncode}\n{body}&quot;
+
+
+    def glob_files(pattern: str, directory: str | None = None) -&gt; str:
+        root = Path(directory or &quot;.&quot;).expanduser()
+        matches = sorted(str(p) for p in root.glob(pattern))
+        return &quot;\n&quot;.join(matches) if matches else &quot;(no matches)&quot;
+
+
+    def read_lints(paths: list[str]) -&gt; str:
+        targets = [str(Path(p).expanduser()) for p in paths]
+        if not targets:
+            return &quot;[read_lints] no paths&quot;
+        try:
+            proc = subprocess.run(
+                [&quot;ruff&quot;, &quot;check&quot;, *targets],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            out = (proc.stdout or &quot;&quot;) + (proc.stderr or &quot;&quot;)
+            return out.strip() or f&quot;ruff exit={proc.returncode}&quot;
+        except FileNotFoundError:
+            proc = subprocess.run(
+                [&quot;pylint&quot;, *targets],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            out = (proc.stdout or &quot;&quot;) + (proc.stderr or &quot;&quot;)
+            return out.strip() or f&quot;pylint exit={proc.returncode}&quot;
+
+
+    TOOL_FUNCTIONS: dict[str, Any] = {
+        &quot;read_file&quot;: read_file,
+        &quot;write_file&quot;: write_file,
+        &quot;str_replace&quot;: str_replace,
+        &quot;grep&quot;: grep,
+        &quot;run_shell&quot;: run_shell,
+        &quot;glob_files&quot;: glob_files,
+        &quot;read_lints&quot;: read_lints,
+    }
+
+
+    SCHEMA_READ_FILE: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;read_file&quot;,
+            &quot;description&quot;: &quot;Read a UTF-8 text file with optional line range (1-based offset/limit).&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;path&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;offset&quot;: {&quot;type&quot;: &quot;integer&quot;},
+                    &quot;limit&quot;: {&quot;type&quot;: &quot;integer&quot;},
+                },
+                &quot;required&quot;: [&quot;path&quot;],
+            },
+        },
+    }
+
+    SCHEMA_WRITE_FILE: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;write_file&quot;,
+            &quot;description&quot;: &quot;Write or overwrite a file (creates parent directories).&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;path&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;contents&quot;: {&quot;type&quot;: &quot;string&quot;},
+                },
+                &quot;required&quot;: [&quot;path&quot;, &quot;contents&quot;],
+            },
+        },
+    }
+
+    SCHEMA_STR_REPLACE: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;str_replace&quot;,
+            &quot;description&quot;: &quot;Replace exactly one occurrence of old_string with new_string.&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;path&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;old_string&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;new_string&quot;: {&quot;type&quot;: &quot;string&quot;},
+                },
+                &quot;required&quot;: [&quot;path&quot;, &quot;old_string&quot;, &quot;new_string&quot;],
+            },
+        },
+    }
+
+    SCHEMA_GREP: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;grep&quot;,
+            &quot;description&quot;: &quot;Run ripgrep (rg).&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;pattern&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;path&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;glob_filter&quot;: {&quot;type&quot;: &quot;string&quot;},
+                },
+                &quot;required&quot;: [&quot;pattern&quot;],
+            },
+        },
+    }
+
+    SCHEMA_RUN_SHELL: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;run_shell&quot;,
+            &quot;description&quot;: &quot;Run a shell command with timeout.&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;command&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;working_directory&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;timeout&quot;: {&quot;type&quot;: &quot;integer&quot;},
+                },
+                &quot;required&quot;: [&quot;command&quot;],
+            },
+        },
+    }
+
+    SCHEMA_GLOB_FILES: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;glob_files&quot;,
+            &quot;description&quot;: &quot;Glob files under directory using pathlib semantics.&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {
+                    &quot;pattern&quot;: {&quot;type&quot;: &quot;string&quot;},
+                    &quot;directory&quot;: {&quot;type&quot;: &quot;string&quot;},
+                },
+                &quot;required&quot;: [&quot;pattern&quot;],
+            },
+        },
+    }
+
+    SCHEMA_READ_LINTS: dict[str, Any] = {
+        &quot;type&quot;: &quot;function&quot;,
+        &quot;function&quot;: {
+            &quot;name&quot;: &quot;read_lints&quot;,
+            &quot;description&quot;: &quot;Run ruff (fallback pylint) on paths.&quot;,
+            &quot;parameters&quot;: {
+                &quot;type&quot;: &quot;object&quot;,
+                &quot;properties&quot;: {&quot;paths&quot;: {&quot;type&quot;: &quot;array&quot;, &quot;items&quot;: {&quot;type&quot;: &quot;string&quot;}}},
+                &quot;required&quot;: [&quot;paths&quot;],
+            },
+        },
+    }
+
+
+    BASE_TOOL_SCHEMAS: list[dict[str, Any]] = [
+        SCHEMA_READ_FILE,
+        SCHEMA_WRITE_FILE,
+        SCHEMA_STR_REPLACE,
+        SCHEMA_GREP,
+        SCHEMA_RUN_SHELL,
+        SCHEMA_GLOB_FILES,
+        SCHEMA_READ_LINTS,
+    ]
+
+
+    def coder_tool_schemas(*, max_depth: int, current_depth: int) -&gt; list[dict[str, Any]]:
+        schemas = list(BASE_TOOL_SCHEMAS)
+        if current_depth &lt; max_depth:
+            schemas.append(SPAWN_AGENT_TOOL_SCHEMA)
+        return schemas
+
+
+    def orchestrator_tool_schemas(*, max_depth: int, current_depth: int) -&gt; list[dict[str, Any]]:
+        return coder_tool_schemas(max_depth=max_depth, current_depth=current_depth)
+
+
+    def default_dispatch_tool(name: str, arguments: dict[str, Any], ctx: dict[str, Any]) -&gt; str:
+        if name == &quot;spawn_agent&quot;:
+            return handle_spawn_agent(arguments, ctx)
+        fn = TOOL_FUNCTIONS.get(name)
+        if not fn:
+            return f&quot;[tool error] unknown tool {name!r}&quot;
+        return str(fn(**arguments))</code></pre>
+
+    <hr />
+
+    </section>
+    <section id="component-f-the-benchmark-runner-benchmark-py">
+    <h2>7. Component F: The Benchmark Runner (<code>benchmark.py</code>)</h2>
+
+    <p>Loads JSON task suites, prepares filesystem fixtures, runs the agent against your local chat endpoint (same <code>/api/chat</code> loop as interactive mode <a href="https://ollama.com">[OLLAMA]</a>), validates with shell commands and expected paths. The harness temporarily **<code>os.chdir</code>s into each temp workspace** so relative paths in tasks match tool behavior.</p>
+
+    <pre><code>&quot;&quot;&quot;Benchmark harness for tiered JSON tasks.&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    import json
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    import time
+    from pathlib import Path
+    from typing import Any
+
+    from agent import run_agent
+    from tools import coder_tool_schemas, orchestrator_tool_schemas
+
+
+    Task = dict[str, Any]
+
+
+    def _write_setup_files(root: Path, setup_files: dict[str, str]) -&gt; None:
+        for rel, contents in setup_files.items():
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(contents, encoding=&quot;utf-8&quot;)
+
+
+    def _validate_expected_files(root: Path, expected: list[str]) -&gt; tuple[bool, str]:
+        missing = [e for e in expected if not (root / e).exists()]
+        if missing:
+            return False, f&quot;missing files: {missing}&quot;
+        return True, &quot;ok&quot;
+
+
+    def run_benchmark(
+        tasks: list[Task],
+        *,
+        system: str,
+        model: str,
+        orchestrate: bool = False,
+        max_depth: int = 3,
+    ) -&gt; dict[str, Any]:
+        &quot;&quot;&quot;Execute tasks under isolated temp workspaces.
+
+        Task format::
+
+            {
+              &quot;id&quot;: &quot;t1_01&quot;,
+              &quot;tier&quot;: 1,
+              &quot;description&quot;: &quot;...&quot;,
+              &quot;setup_files&quot;: {&quot;src/app.py&quot;: &quot;...&quot;},
+              &quot;test_command&quot;: &quot;pytest -q test_task.py&quot;,
+              &quot;expected_files&quot;: [&quot;src/app.py&quot;]
+            }
+        &quot;&quot;&quot;
+        results: list[dict[str, Any]] = []
+        for task in tasks:
+            tid = str(task.get(&quot;id&quot;, &quot;unknown&quot;))
+            desc = str(task.get(&quot;description&quot;, &quot;&quot;))
+            setup_files = dict(task.get(&quot;setup_files&quot;) or {})
+            test_command = str(task.get(&quot;test_command&quot;) or &quot;true&quot;)
+            expected_files = list(task.get(&quot;expected_files&quot;) or [])
+
+            tmp = Path(tempfile.mkdtemp(prefix=f&quot;bench_{tid}_&quot;))
+            started = time.perf_counter()
+            metrics: dict[str, Any] = {}
+
+            try:
+                _write_setup_files(tmp, setup_files)
+                tools = (
+                    orchestrator_tool_schemas(max_depth=max_depth, current_depth=0)
+                    if orchestrate
+                    else coder_tool_schemas(max_depth=max_depth, current_depth=0)
+                )
+
+                prev_cwd = os.getcwd()
+                try:
+                    os.chdir(tmp)
+                    answer = run_agent(
+                        system,
+                        desc,
+                        tools,
+                        max_depth=max_depth,
+                        current_depth=0,
+                        model=model,
+                        metrics=metrics,
+                    )
+                finally:
+                    os.chdir(prev_cwd)
+                ok_files, files_msg = _validate_expected_files(tmp, expected_files)
+                proc = subprocess.run(
+                    test_command,
+                    shell=True,
+                    cwd=str(tmp),
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                )
+                tests_ok = proc.returncode == 0
+                failure_mode = None
+                if not ok_files:
+                    failure_mode = files_msg
+                elif not tests_ok:
+                    failure_mode = (proc.stderr or proc.stdout or &quot;&quot;).strip()[:2000]
+
+                passed = ok_files and tests_ok
+                elapsed = time.perf_counter() - started
+                results.append(
+                    {
+                        &quot;id&quot;: tid,
+                        &quot;tier&quot;: task.get(&quot;tier&quot;),
+                        &quot;pass&quot;: passed,
+                        &quot;wall_s&quot;: round(elapsed, 3),
+                        &quot;model_calls_est&quot;: int(metrics.get(&quot;llm_calls&quot;, 0)),
+                        &quot;failure_mode&quot;: failure_mode,
+                        &quot;answer_head&quot;: answer[:300],
+                    }
+                )
+            except Exception as e:
+                results.append(
+                    {
+                        &quot;id&quot;: tid,
+                        &quot;tier&quot;: task.get(&quot;tier&quot;),
+                        &quot;pass&quot;: False,
+                        &quot;wall_s&quot;: round(time.perf_counter() - started, 3),
+                        &quot;model_calls_est&quot;: int(metrics.get(&quot;llm_calls&quot;, 0)),
+                        &quot;failure_mode&quot;: f&quot;{type(e).__name__}: {e}&quot;,
+                        &quot;answer_head&quot;: &quot;&quot;,
+                    }
+                )
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
+        total = len(results)
+        passed_n = sum(1 for r in results if r[&quot;pass&quot;])
+        print_scoreboard(results)
+        return {&quot;total&quot;: total, &quot;passed&quot;: passed_n, &quot;results&quot;: results}
+
+
+    def print_scoreboard(rows: list[dict[str, Any]]) -&gt; None:
+        header = f&quot;{&#x27;ID&#x27;:&lt;10} {&#x27;Tier&#x27;:&gt;4} {&#x27;Pass&#x27;:&gt;5} {&#x27;Time&#x27;:&gt;8} {&#x27;Calls&#x27;:&gt;6}  Failure&quot;
+        print(header)
+        print(&quot;-&quot; * len(header))
+        for r in rows:
+            fail = (r.get(&quot;failure_mode&quot;) or &quot;&quot;).replace(&quot;\n&quot;, &quot; &quot;)[:80]
+            print(
+                f&quot;{r[&#x27;id&#x27;]:&lt;10} {int(r[&#x27;tier&#x27;] or 0):&gt;4} &quot;
+                f&quot;{str(r[&#x27;pass&#x27;]):&gt;5} {r[&#x27;wall_s&#x27;]:&gt;8.2f} {r[&#x27;model_calls_est&#x27;]:&gt;6}  {fail}&quot;
+            )
+
+
+    def load_tasks_from_directory(dir_path: str | Path) -&gt; list[Task]:
+        &quot;&quot;&quot;Load and merge ``tier*.json`` arrays from a directory.&quot;&quot;&quot;
+        out: list[Task] = []
+        p = Path(dir_path)
+        for name in sorted(p.glob(&quot;tier*.json&quot;)):
+            data = json.loads(name.read_text(encoding=&quot;utf-8&quot;))
+            if isinstance(data, list):
+                out.extend(data)
+            elif isinstance(data, dict) and &quot;tasks&quot; in data:
+                out.extend(data[&quot;tasks&quot;])
+        return out</code></pre>
+
+    <p>Example <code>tasks/tier1.json</code> (list of tasks):</p>
+
+    <pre><code>[
+      {
+        &quot;id&quot;: &quot;t1_01&quot;,
+        &quot;tier&quot;: 1,
+        &quot;description&quot;: &quot;Create src/math_ops.py with def add(a,b)-&gt;return a+b and pass pytest.&quot;,
+        &quot;setup_files&quot;: {
+          &quot;test_math_ops.py&quot;: &quot;from src.math_ops import add\ndef test_add():\n    assert add(2,3)==5\n&quot;
+        },
+        &quot;test_command&quot;: &quot;PYTHONPATH=. pytest -q test_math_ops.py&quot;,
+        &quot;expected_files&quot;: [&quot;src/math_ops.py&quot;]
+      }
+    ]</code></pre>
+
+    <hr />
+
+    </section>
+    <section id="component-g-mode-switching-cli-main-py">
+    <h2>8. Component G: Mode Switching + CLI (<code>main.py</code>)</h2>
+
+    <p>Entry point: modes choose the system prompt; <code>--orchestrate</code> swaps in orchestrator tooling at depth 0; <code>--benchmark</code> runs JSON suites. Use <code>chmod +x main.py</code> and a <code>#!/usr/bin/env python3</code> shebang (or a shell alias) if you want literally <code>./assistant</code>.</p>
+
+    <pre><code>&quot;&quot;&quot;CLI entry: modes, orchestration flag, benchmark runner.&quot;&quot;&quot;
+
+    from __future__ import annotations
+
+    import argparse
+    import os
+
+    from agent import run_agent
+    from benchmark import load_tasks_from_directory, run_benchmark
+    from prompts import ORCHESTRATOR_PROMPT, ROLE_PROMPTS
+    from tools import coder_tool_schemas, orchestrator_tool_schemas
+
+
+    def build_parser() -&gt; argparse.ArgumentParser:
+        p = argparse.ArgumentParser(description=&quot;Assistant CLI&quot;)
+        p.add_argument(&quot;--mode&quot;, choices=[&quot;plan&quot;, &quot;ask&quot;, &quot;agent&quot;, &quot;debug&quot;], default=&quot;agent&quot;)
+        p.add_argument(&quot;--model&quot;, default=os.environ.get(&quot;OLLAMA_MODEL&quot;, &quot;llama3.2&quot;))
+        p.add_argument(&quot;--orchestrate&quot;, action=&quot;store_true&quot;)
+        p.add_argument(&quot;--benchmark&quot;, action=&quot;store_true&quot;)
+        p.add_argument(&quot;--tasks-dir&quot;, default=&quot;tasks&quot;)
+        p.add_argument(&quot;--max-depth&quot;, type=int, default=3)
+        return p
+
+
+    def mode_system_prompt(mode: str, orchestrate: bool) -&gt; str:
+        if orchestrate:
+            return ORCHESTRATOR_PROMPT
+        if mode == &quot;plan&quot;:
+            return ROLE_PROMPTS[&quot;planner&quot;]
+        if mode == &quot;ask&quot;:
+            return (
+                &quot;You are a concise technical assistant. Answer clearly; use tools only when &quot;
+                &quot;needed for repo-grounded facts.&quot;
+            )
+        if mode == &quot;debug&quot;:
+            return (
+                &quot;You are a debugging specialist. Hypothesize causes, then verify with read-only &quot;
+                &quot;tools and targeted runs. Prefer minimal repro steps.&quot;
+            )
+        return ROLE_PROMPTS[&quot;coder&quot;]
+
+
+    def interactive_loop(system: str, model: str, orchestrate: bool, max_depth: int) -&gt; None:
+        tools = (
+            orchestrator_tool_schemas(max_depth=max_depth, current_depth=0)
+            if orchestrate
+            else coder_tool_schemas(max_depth=max_depth, current_depth=0)
+        )
+        print(&quot;Interactive assistant. Ctrl+C to exit.&quot;)
+        while True:
+            try:
+                user = input(&quot;&gt; &quot;).strip()
+            except (EOFError, KeyboardInterrupt):
+                print(&quot;\nExiting.&quot;)
+                return
+            if not user:
+                continue
+            reply = run_agent(system, user, tools, max_depth=max_depth, current_depth=0, model=model)
+            print(reply)
+
+
+    def main(argv: list[str] | None = None) -&gt; int:
+        args = build_parser().parse_args(argv)
+        system = mode_system_prompt(args.mode, args.orchestrate)
+
+        if args.benchmark:
+            tasks = load_tasks_from_directory(args.tasks_dir)
+            run_benchmark(
+                tasks,
+                system=system,
+                model=args.model,
+                orchestrate=args.orchestrate,
+                max_depth=args.max_depth,
+            )
+            return 0
+
+        interactive_loop(system, args.model, args.orchestrate, args.max_depth)
+        return 0
+
+
+    if __name__ == &quot;__main__&quot;:
+        raise SystemExit(main())</code></pre>
+
+    <hr />
+
+    </section>
+    <section id="putting-it-all-together">
+    <h2>9. Putting It All Together</h2>
+
+    <h3>End-to-end flow (worked example)</h3>
+
+    <p><strong>Command:</strong></p>
+
+    <pre><code>export OLLAMA_MODEL=llama3.2
+    python main.py --mode agent --orchestrate --model llama3.2</code></pre>
+
+    <p><strong>User input:</strong></p>
+
+    <pre><code>Add a /api/health endpoint that returns {status: &#x27;ok&#x27;, uptime: seconds_since_start}</code></pre>
+
+    <p><strong>Idealized transcript</strong> (tool JSON abbreviated; line breaks added for readability):</p>
+
+    <ol>
+      <li><strong>Call 1 — Orchestrator (depth 0)</strong>  </li>
+    </ol>
+    <ul>
+      <li><strong>system:</strong> <code>ORCHESTRATOR_PROMPT</code>  </li>
+      <li><strong>user:</strong> Add <code>/api/health</code> …  </li>
+      <li><strong>assistant tool_calls:</strong> <code>[spawn_agent(prompt=&quot;Explore the API routing setup… list router files and how routes register.&quot;, role=&quot;explorer&quot;)]</code>  </li>
+      <li><strong>tool result:</strong> Explorer summary: <code>src/api/routes.py</code> defines <code>router = APIRouter()</code>, existing <code>@router.get(&quot;/api/products&quot;)</code> pattern, app mounts router in <code>src/main.py</code>.</li>
+    </ul>
+
+    <ol>
+      <li><strong>Call 2 — Orchestrator</strong>  </li>
+    </ol>
+    <ul>
+      <li><strong>assistant tool_calls:</strong> <code>[spawn_agent(prompt=&quot;Produce a 5-step plan to add GET /api/health returning JSON {status, uptime} consistent with existing routes…&quot;, role=&quot;planner&quot;)]</code>  </li>
+      <li><strong>tool result:</strong> Numbered plan referencing <code>routes.py</code>, storing <code>start_time</code> at import or app lifespan, using <code>time.monotonic()</code> or <code>time.time()</code>, and lint command.</li>
+    </ul>
+
+    <ol>
+      <li><strong>Call 3 — Orchestrator</strong>  </li>
+    </ol>
+    <ul>
+      <li><strong>assistant tool_calls:</strong> <code>[spawn_agent(prompt=&quot;Read src/api/routes.py. Add GET /api/health returning {\&quot;status\&quot;:\&quot;ok\&quot;,\&quot;uptime\&quot;: &lt;seconds since process start&gt;}. Follow existing router style. Define START_TIME near module top with time.time(). Run read_lints on src/api/routes.py.&quot;, role=&quot;coder&quot;)]</code>  </li>
+    </ul>
+
+    <ol>
+      <li><strong>Nested calls — Coder sub-agent (depth 1)</strong>  </li>
+    </ol>
+    <ul>
+      <li><strong>Call 3a:</strong> <code>read_file(path=&quot;src/api/routes.py&quot;)</code> → numbered source  </li>
+      <li><strong>Call 3b:</strong> <code>str_replace(...)</code> inserting <code>import time</code>, <code>START_TIME = time.time()</code>, and <code>@router.get(&quot;/api/health&quot;)</code> handler  </li>
+      <li><strong>Call 3c:</strong> <code>read_lints(paths=[&quot;src/api/routes.py&quot;])</code> → clean or iterative fix  </li>
+      <li><strong>final assistant text:</strong> Short summary: endpoint added, behavior described.</li>
+    </ul>
+
+    <ol>
+      <li><strong>Call 4 — Orchestrator</strong>  </li>
+    </ol>
+    <ul>
+      <li><strong>assistant tool_calls:</strong> <code>[spawn_agent(prompt=&quot;Review src/api/routes.py for the new /api/health endpoint: correctness of uptime, JSON keys, consistency with existing routes. APPROVE or CHANGES_REQUIRED.&quot;, role=&quot;reviewer&quot;)]</code>  </li>
+      <li><strong>tool result:</strong> <code>APPROVED</code> with brief notes.</li>
+    </ul>
+
+    <ol>
+      <li><strong>Call 5 — Orchestrator</strong>  </li>
+    </ol>
+    <ul>
+      <li><strong>assistant (no tools):</strong> “Completed: <code>/api/health</code> added in <code>src/api/routes.py</code>; returns <code>status</code> and <code>uptime</code>; reviewer approved.”</li>
+    </ul>
+
+    <p>Each numbered <strong>Call</strong> is one POST to <code>/api/chat</code> <a href="https://ollama.com">[OLLAMA]</a>. Nested <strong>Call 3a–c</strong> are separate model invocations inside <code>run_agent</code> for the coder branch.</p>
+
+    <h3>Circular imports</h3>
+
+    <p>The dependency graph is naturally cyclic: <code>agent</code> pulls <code>default_dispatch_tool</code> from <code>tools</code>; <code>tools</code> imports <code>spawn</code>; <code>spawn</code> calls <code>run_agent</code> from <code>agent</code>. Python resolves each module once at import time, so a naive top-level <code>spawn → agent → tools → spawn</code> chain raises <code>ImportError</code>.</p>
+
+    <p>This layout resolves cycles by:</p>
+
+    <ul>
+      <li>**<code>spawn_agent</code> lazy-importing <code>run_agent</code>** inside the function body so <code>agent</code> finishes loading before <code>spawn</code> needs the symbol.</li>
+      <li>**<code>tools.default_dispatch_tool</code> delegating** <code>spawn_agent</code> to <code>handle_spawn_agent</code> (defined in <code>spawn</code>) without importing <code>agent</code>, keeping the hot path one-directional once modules are loaded.</li>
+    </ul>
+
+    <p><strong>Other concrete patterns</strong> (pick one if you refactor):</p>
+
+    <ul>
+      <li>**Dedicated <code>dispatch.py</code>:** A thin module that imports <code>tools</code> (callables + base schemas) and <code>spawn</code> (handler + schema only), and exposes <code>default_dispatch_tool</code>. <code>agent</code> imports only <code>dispatch</code>; <code>tools</code> does not import <code>spawn</code>—<code>dispatch</code> wires <code>handle_spawn_agent</code> after both sides exist. This removes <em>all</em> lazy imports at the cost of one extra file.</li>
+      <li>**<code>TYPE_CHECKING</code> guards:** For type hints only, use <code>from typing import TYPE_CHECKING</code> / <code>if TYPE_CHECKING: import agent</code> so static checkers see types without creating runtime import edges.</li>
+      <li><strong>Protocol-based callbacks:</strong> Pass <code>run_agent</code> (or a small <code>AgentRunner</code> protocol) into <code>spawn_agent</code> from <code>main</code> or a bootstrap module that imports last; <code>spawn</code> then has no <code>agent</code> import. Useful for tests and for embedding the assistant in larger apps.</li>
+    </ul>
+
+    <p>If you prefer zero lazy imports without a callback, the **<code>dispatch.py</code>** split is usually the least surprising.</p>
+
+    <hr />
+
+    </section>
+    <section id="total-code-summary">
+    <h2>10. Total Code Summary</h2>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>File</th><th>Approx. lines</th><th>Role</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><code>agent.py</code></td><td>~60</td><td>Chat loop, iterations, tool routing</td></tr>
+    <tr><td><code>spawn.py</code></td><td>~40</td><td>Depth checks, schemas, spawn handler</td></tr>
+    <tr><td><code>prompts.py</code></td><td>~150</td><td>Orchestrator + role prompts</td></tr>
+    <tr><td><code>voting.py</code></td><td>~50</td><td>Committee aggregation</td></tr>
+    <tr><td><code>tools.py</code></td><td>~200</td><td>Seven tools + schemas + dispatch</td></tr>
+    <tr><td><code>benchmark.py</code></td><td>~120</td><td>Temp workspaces + scoreboard</td></tr>
+    <tr><td><code>main.py</code></td><td>~60</td><td>argparse + interactive/benchmark</td></tr>
+    <tr><td><strong>Total</strong></td><td><strong>~680</strong></td><td>End-to-end orchestrator layer</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <h3>Sanity checklist</h3>
+
+    <ul>
+      <li>Run from <code>assistant/</code> so imports resolve, or set <code>PYTHONPATH</code> to that directory.</li>
+      <li>Confirm **<code>rg --version</code>** succeeds and matches the flags your <code>grep</code> wrapper uses (<code>--line-number</code>, <code>--glob</code>, etc.) <a href="https://github.com/BurntSushi/ripgrep">[RIPGREP]</a>.</li>
+      <li>Start Ollama (or your backend) <a href="https://ollama.com">[OLLAMA]</a>; <code>curl</code> or a one-liner should hit <code>OLLAMA_HOST</code> and list models if your install supports it.</li>
+      <li><strong>No-tools smoke test:</strong>  </li>
+    </ul>
+    <p><code>python -c &quot;from agent import run_agent; print(run_agent(&#x27;You are a terse bot&#x27;,&#x27;Say hi&#x27;,[], tools=[]))&quot;</code>  
+      Expect a short natural-language reply (<code>tools=[]</code> skips tool definitions in the payload).</p>
+    <ul>
+      <li><strong>Tool round-trip:</strong> Run <code>run_agent</code> with a single trivial tool (e.g. <code>read_file</code> on a file you create) and confirm the assistant emits <code>tool_calls</code>, your dispatcher returns a string, and the model continues with a final answer—catches schema or JSON quirks before orchestration.</li>
+      <li><strong>Depth limits:</strong> From the CLI, force a task that spawns twice; confirm depth <code>N</code> never produces an <code>(N+1)</code>-level spawn and that <code>[spawn_agent error] max recursion depth</code> appears when you deliberately cap <code>max_depth</code> low.</li>
+      <li>**<code>spawn_agent</code> roles:** Mis-spell a role once; verify you get <code>[spawn_agent error] invalid role</code> rather than a hang or raw traceback.</li>
+      <li><strong>Benchmark dry run:</strong> <code>python main.py --benchmark --tasks-dir tasks</code> on one tier file should create temp dirs, chdir, tear down, and print a scoreboard row per task (even if the model fails the task, the harness should not crash).</li>
+      <li><strong>Lint path:</strong> After editing a file, exercise <code>read_lints</code> with <code>ruff</code> installed and with it uninstalled (pylint fallback) if you rely on that behavior.</li>
+    </ul>
+
+    <p>You now have a <strong>recursive orchestrator</strong> on top of the flat replication-guide architecture: depth-aware spawning, role prompts, optional voting, benchmarks, and CLI modes.</p>
+
+    <hr />
+
+    </section>
+    <section id="sources">
+    <h2>Sources</h2>
+
+    <div class="table-wrap">
+    <table>
+    <thead>
+    <tr><th>Tag</th><th>What it anchors</th></tr>
+    </thead>
+    <tbody>
+    <tr><td><a href="https://ollama.com"><code>[OLLAMA]</code></a></td><td>Ollama local API and <code>/api/chat</code> tool payload shape</td></tr>
+    <tr><td><a href="https://github.com/BurntSushi/ripgrep"><code>[RIPGREP]</code></a></td><td>ripgrep CLI behavior and user guide (flags for <code>grep</code> tool)</td></tr>
+    <tr><td><a href="https://arxiv.org/abs/2203.02155"><code>[INSTRUCTGPT-2022]</code></a></td><td>Instruction tuning / RLHF and aligned tool-following behavior</td></tr>
+    <tr><td><a href="https://arxiv.org/abs/2310.06825"><code>[MISTRAL-2023]</code></a></td><td>Small (7B) model capability baseline</td></tr>
+    <tr><td><a href="https://arxiv.org/abs/2407.10671"><code>[QWEN2-2024]</code></a></td><td>Qwen2 family sizes, context, coding-oriented variants</td></tr>
+    <tr><td><a href="https://arxiv.org/abs/2210.17323"><code>[GPTQ-2023]</code></a></td><td>Post-training quantization effects on model outputs</td></tr>
+    <tr><td><a href="https://github.com/ggerganov/llama.cpp"><code>[LLAMA-CPP]</code></a></td><td>GGUF / llama.cpp inference and quantized deployment</td></tr>
+    </tbody>
+    </table>
+    </div>
+
+    <p>See <a href="../audit/sources.html">Sources</a> for full citations, URLs, and additional references.</p>
+
+    <div class="references">
+      <h3>Further Reading</h3>
+      <ul>
+        <li><a href="https://ollama.com">Ollama — Run LLMs locally</a> — same <code>/api/chat</code> tool-calling surface wired through <code>agent.py</code> and benchmarks.</li>
+        <li><a href="https://github.com/BurntSushi/ripgrep">ripgrep — recursively search directories for regex patterns</a> — CLI semantics for the <code>grep</code> tool wrapper.</li>
+        <li><a href="https://arxiv.org/abs/2203.02155">Training language models to follow instructions with human feedback</a> — why instruction-tuned weights matter for tool JSON reliability.</li>
+        <li><a href="https://arxiv.org/abs/2310.06825">Mistral 7B</a> — cited small-model capability reference.</li>
+        <li><a href="https://arxiv.org/abs/2407.10671">Qwen2 Technical Report</a> — Qwen2 / Qwen2.5 lines mentioned for local tool-capable stacks.</li>
+        <li><a href="https://arxiv.org/abs/2210.17323">GPTQ: Accurate Post-Training Quantization</a> — quantization tradeoffs called out before changing quant tier.</li>
+        <li><a href="https://github.com/ggerganov/llama.cpp">llama.cpp — LLM inference in C/C++</a> — GGUF / CPU-side deployment noted with GPTQ.</li>
+      </ul>
+    </div>
+    </section>
+    
+  </main>
+  <footer>AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a></footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>
