@@ -32,7 +32,7 @@ Every verifiable claim in this documentation suite — cataloged, classified, an
 | `MEDIUM` | Approximate, varies by model/hardware/implementation, but in the right ballpark |
 | `LOW` | Speculative, experience-based, or extrapolated from limited evidence |
 
-**Source file abbreviations:** `ai-mech` = docs/ai-mechanics.md, `ctx-win` = docs/context-window.md, `weak` = docs/weak-model-strategies.md, `repl` = docs/replication-guide.md, `xfmr` = model-internals/transformer-architecture.md, `train` = model-internals/training.md, `math` = model-internals/the-math.md, `orch-arch` = orchestrator/architecture.md, `orch-eval` = orchestrator/evaluation.md, `orch-impl` = orchestrator/implementation.md, `proc` = PROCESS.md
+**Source file abbreviations:** `ai-mech` = docs/ai-mechanics.md, `ctx-win` = docs/context-window.md, `weak` = docs/weak-model-strategies.md, `repl` = docs/replication-guide.md, `xfmr` = model-internals/transformer-architecture.md, `train` = model-internals/training.md, `math` = model-internals/the-math.md, `orch-arch` = orchestrator/architecture.md, `orch-eval` = orchestrator/evaluation.md, `orch-impl` = orchestrator/implementation.md, `proc` = PROCESS.md, `stack` = tools-and-architecture.md
 
 **Verification IDs** reference [SOURCES.md](SOURCES.md). `UNVERIFIED` means no external source exists.
 
@@ -88,7 +88,7 @@ Claims about transformer structure: layers, heads, dimensions, block composition
 | ARCH-42 | System has 13 tools: Read, Write, StrReplace, Grep, Glob, SemanticSearch, Shell, Task, WebSearch, WebFetch, AskQuestion, TodoWrite, ReadLints | DESIGN | ai-mech | Tool set as specified in the documentation | HIGH |
 | ARCH-43 | SemanticSearch: query embedded by separate embedding model, cosine similarity against pre-computed vectors | FACT | ai-mech | Standard RAG implementation | HIGH |
 | ARCH-44 | Grep tool (ripgrep) searches by regex over plain text: no AST or symbol awareness; binary files skipped by default | FACT | repl | [RIPGREP] user guide / documented defaults | HIGH |
-| ARCH-45 | vLLM-style serving stacks assume GPU execution; no general CPU inference fallback comparable to llama.cpp | FACT | repl | [VLLM-2023]; replication-guide limitations | MEDIUM |
+| ARCH-45 | vLLM-style serving stacks are GPU-primary (NVIDIA CUDA or AMD ROCm); experimental CPU support exists but is not comparable to llama.cpp for CPU inference | FACT | repl | [VLLM-2023]; replication-guide limitations; vLLM added ROCm in 2025 | MEDIUM |
 
 ## 2. Memory and Compute (~35 claims)
 
@@ -142,7 +142,7 @@ Pre-training data, compute, SFT, RLHF, fine-tuning requirements, tokenizer train
 | TRN-02 | Pre-training data: trillions of tokens from internet, code, books, papers | APPROX | train | [LLAMA2-2023] (2T tokens), [LLAMA3-2024] (15T+ tokens) | MEDIUM |
 | TRN-03 | 7B model: ~10^5 GPU-hours on A100-class hardware | EMPIRICAL | train | [LLAMA2-2023] Table 2 (184,320 GPU-hours for 7B) | HIGH |
 | TRN-04 | 70B model: ~10^6 GPU-hours on A100-class hardware | EMPIRICAL | train | [LLAMA2-2023] Table 2 (1,720,320 GPU-hours for 70B) | HIGH |
-| TRN-05 | Cloud GPU pricing: single-digit to low tens of USD per A100-hour | APPROX | train | Market pricing; varies by provider and era | LOW |
+| TRN-05 | Cloud GPU pricing: A100-class spot pricing has dropped significantly since 2023; rates vary by provider | APPROX | train | Market pricing; no specific figures cited to avoid staleness | MEDIUM |
 | TRN-06 | SFT needs 10k-100k high-quality dialog examples | APPROX | train | [INSTRUCTGPT-2022] used ~13k demos; varies widely by task | MEDIUM |
 | TRN-07 | SFT compute: 1-8 GPUs for hours to days | APPROX | train | Community practice; depends on model size and data | MEDIUM |
 | TRN-08 | SFT trains with masked loss only on assistant tokens | DESIGN | train | Common practice in instruction tuning; not universal | HIGH |
@@ -378,6 +378,46 @@ Engineering decisions made for this system: thresholds, protocols, configuration
 | DES-59 | Rolling external summaries should follow stable schema: Goal, Constraints, Decisions, OpenQuestions, NextActions | DESIGN | ctx-win | Pattern defined in documentation | HIGH |
 | DES-60 | Prefer HTTP POST /api/generate for Ollama timing benchmarks; read eval_count, eval_duration, prompt_eval_duration fields | DESIGN | proc | [OLLAMA] API docs | MEDIUM |
 | DES-61 | StrReplace old_string should include 3-5 context lines so the match is unique | DESIGN | repl | replication-guide tool template guidance | HIGH |
+
+---
+
+## 8. Stack & Tooling (~31 claims)
+
+Claims about orchestration engines, inference servers, vector stores, workflow engines, and infrastructure from tools-and-architecture.md.
+
+| ID | Claim | Type | Source | Verification | Confidence |
+|----|-------|------|--------|--------------|------------|
+| STACK-01 | UnifAI: Apache 2.0 license, ~40 GitHub stars, Red Hat community project | EMPIRICAL | stack | github.com/redhat-community-ai-tools/UnifAI | HIGH |
+| STACK-02 | CrewAI: MIT license, 55K+ GitHub stars, backed by CrewAI Inc | EMPIRICAL | stack | github.com/crewAIInc/crewAI (55K stars Jul 2026) | HIGH |
+| STACK-03 | LangGraph: MIT license, 37K+ GitHub stars, backed by LangChain | EMPIRICAL | stack | github.com/langchain-ai/langgraph (37K stars Jul 2026) | HIGH |
+| STACK-04 | Dify: Apache 2.0 (modified; commercial SaaS restrictions), 148K+ stars, backed by Dify.AI | EMPIRICAL | stack | github.com/langgenius/dify (148K stars Jul 2026) | HIGH |
+| STACK-05 | OpenHands: MIT (core); enterprise source-available, 80K+ stars, backed by All Hands AI | EMPIRICAL | stack | github.com/OpenHands/OpenHands (80K stars Jul 2026) | HIGH |
+| STACK-06 | Synapse AI: AGPL-3.0, ~300 stars, independent | EMPIRICAL | stack | github.com/synapseorch-ai/synapse-ai (293 stars Jul 2026) | HIGH |
+| STACK-07 | UnifAI uses Temporal for workflow durability | EMPIRICAL | stack | UnifAI documentation | HIGH |
+| STACK-08 | UnifAI requires MongoDB, RabbitMQ, Qdrant; Temporal and Redis optional | EMPIRICAL | stack | UnifAI documentation (Redis for background streaming, Temporal for distributed execution) | HIGH |
+| STACK-09 | UnifAI is pre-1.0 (early stage, no formal releases) | EMPIRICAL | stack | GitHub repo has no tagged releases; uses date-based versioning | HIGH |
+| STACK-10 | CrewAI supports Ollama with `ollama/` prefix | EMPIRICAL | stack | CrewAI docs | HIGH |
+| STACK-11 | LangGraph supports Ollama via `langchain-ollama` | EMPIRICAL | stack | PyPI: langchain-ollama | HIGH |
+| STACK-12 | CrewAI has built-in UI (Crew Studio / AMP enterprise platform) | EMPIRICAL | stack | docs.crewai.com — Crew Studio and Agent Management Platform | HIGH |
+| STACK-13 | LangGraph has no built-in UI (LangSmith optional) | EMPIRICAL | stack | LangGraph is a library; LangSmith is separate SaaS | HIGH |
+| STACK-14 | OpenHands uses Docker sandbox for execution | EMPIRICAL | stack | OpenHands docs | HIGH |
+| STACK-15 | Synapse AI has per-run cost caps | EMPIRICAL | stack | Feature documentation | MEDIUM |
+| STACK-16 | Ollama: concurrent request batching (since v0.2.0), no tensor parallelism. Multiple models loadable via `OLLAMA_MAX_LOADED_MODELS` | EMPIRICAL | stack | github.com/ollama/ollama#10699; docs.ollama.com/faq | HIGH |
+| STACK-17 | vLLM: requires GPU (NVIDIA CUDA or AMD ROCm), continuous batching, tensor parallelism, PagedAttention | EMPIRICAL | stack | [VLLM-2023]; vLLM added ROCm support | HIGH |
+| STACK-18 | llama.cpp: includes `llama-server` (OpenAI-compatible API) built from source | EMPIRICAL | stack | github.com/ggml-org/llama.cpp/tree/master/tools/server | HIGH |
+| STACK-19 | TGI: GPU required (NVIDIA CUDA, AMD ROCm, or Intel), tensor parallelism, speculative decoding. HF recommends vLLM/SGLang for new deployments | EMPIRICAL | stack | github.com/huggingface/text-generation-inference; TGI now in maintenance mode | HIGH |
+| STACK-20 | Qdrant: Rust performance, payload filtering, hybrid search | EMPIRICAL | stack | qdrant.tech docs | HIGH |
+| STACK-21 | pgvector: slower than dedicated engines at scale, limited filtering | EMPIRICAL | stack | Known performance characteristics | MEDIUM |
+| STACK-22 | Chroma: not designed for production scale | EMPIRICAL | stack | Chroma docs; developer-focused, embedded | MEDIUM |
+| STACK-23 | FAISS: no persistence by default, no payload filtering, library not a service | EMPIRICAL | stack | FAISS (Meta) is a library; no built-in persistence | HIGH |
+| STACK-24 | Milvus: designed for clusters, heavy for single-machine | EMPIRICAL | stack | Milvus docs; distributed architecture | HIGH |
+| STACK-25 | Temporal: used by Netflix, Uber, Stripe | EMPIRICAL | stack | temporal.io/use-cases | HIGH |
+| STACK-26 | MongoDB: some versions require AVX CPU instructions | EMPIRICAL | stack | MongoDB 5.0+ requirements | HIGH |
+| STACK-27 | SQLite: no concurrent writes, not suitable for multi-worker | FACT | stack | SQLite uses file-level locking; single-writer by design | HIGH |
+| STACK-28 | 5-Layer Interaction Model: UI, Orchestration, LLM Inference, Tools, Infrastructure | DESIGN | stack | Original framework in this documentation | HIGH |
+| STACK-29 | CPU-only recommendation: CrewAI or custom Python for minimal overhead | DESIGN | stack | Subjective recommendation | MEDIUM |
+| STACK-30 | GPU/cloud recommendation: LangGraph for control, Synapse for features | DESIGN | stack | Subjective recommendation | MEDIUM |
+| STACK-31 | Container pattern for agent safety: agent shell access scoped to container | DESIGN | stack | Standard containerization practice | HIGH |
 
 ---
 

@@ -144,7 +144,7 @@ Training cost scales roughly with **total tokens × model capacity × implementa
 
 In practice, large runs almost always use **AdamW-class** optimizers (adaptive steps with decoupled weight decay) rather than plain SGD [ADAMW-2019].
 
-**Dollar cost:** multiply GPU-hours by **cloud spot vs reserved pricing** (historically single-digit to low tens of USD per A100-hour depending on era/provider). The product spikes fast; this is why pre-training is lab territory.
+**Dollar cost:** multiply GPU-hours by **cloud spot vs reserved pricing** (rates vary by provider and region; A100-class spot pricing has dropped significantly since 2023 — check current rates before budgeting). The product spikes fast; this is why pre-training is lab territory.
 
 ### Post-apocalypse realism
 

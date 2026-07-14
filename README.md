@@ -49,6 +49,18 @@ For pushing past the weak-model ceiling. Uses hierarchical agent delegation — 
 | 2 | [orchestrator/evaluation.md](orchestrator/evaluation.md) | How to measure whether it actually helps — benchmark tiers (35 tasks), metrics, comparison protocol, failure taxonomy |
 | 3 | [orchestrator/implementation.md](orchestrator/implementation.md) | Build it — full Python code for agent loop, spawn tool, voting layer, role prompts, benchmark runner, CLI |
 
+### Track 4: Choosing Your Stack
+
+When you're ready to pick real tools and deploy. Compares orchestration engines, inference servers, vector stores, and infrastructure — with hardware-specific recommendations.
+
+| Order | Document | What It Covers |
+|-------|----------|---------------|
+| 1 | [tools-and-architecture.md](tools-and-architecture.md) | The 5-layer interaction model, orchestration engine comparison (CPU-only vs GPU matrices), infrastructure justification, tool access patterns |
+
+## Related
+
+- **[hive](https://github.com/AdamKaabyia/hive)** — The implementation. A hardware-adaptive autonomous AI agent system built on the principles in this documentation. If `improve-ai` is the theory, `hive` is the running system.
+
 ## The Boundary Between Tracks
 
 ```

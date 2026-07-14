@@ -282,6 +282,84 @@ Reimers, N. & Gurevych, I. (UKP Lab, TU Darmstadt).
 - **Docs:** https://www.sbert.net/docs/
 - **Verifies:** Embedding model usage for SemanticSearch tool implementation, model selection guidance, encoding API
 
+### `[CREWAI]`
+**CrewAI — Framework for orchestrating role-playing AI agents**
+CrewAI Inc. MIT License.
+
+- **URL:** https://github.com/crewAIInc/crewAI
+- **Docs:** https://docs.crewai.com/
+- **Verifies:** STACK-02, STACK-10, STACK-12 — GitHub stars, Ollama integration, library-only design
+
+### `[LANGGRAPH]`
+**LangGraph — Build stateful, multi-actor applications with LLMs**
+LangChain. MIT License.
+
+- **URL:** https://github.com/langchain-ai/langgraph
+- **Docs:** https://langchain-ai.github.io/langgraph/
+- **Verifies:** STACK-03, STACK-11, STACK-13 — GitHub stars, Ollama integration, no built-in UI
+
+### `[DIFY]`
+**Dify — Open-source LLM app development platform**
+Dify.AI. Apache 2.0 License.
+
+- **URL:** https://github.com/langgenius/dify
+- **Docs:** https://docs.dify.ai/
+- **Verifies:** STACK-04 — GitHub stars, license, visual workflow builder
+
+### `[OPENHANDS]`
+**OpenHands — Open platform for autonomous AI software agents**
+All Hands AI. MIT License.
+
+- **URL:** https://github.com/All-Hands-AI/OpenHands
+- **Docs:** https://docs.all-hands.dev/
+- **Verifies:** STACK-05, STACK-14 — GitHub stars, Docker sandbox execution
+
+### `[UNIFAI]`
+**UnifAI — Multi-agent orchestration engine**
+Red Hat community. Apache 2.0 License.
+
+- **URL:** https://github.com/unifai-cloud/unifai
+- **Verifies:** STACK-01, STACK-07, STACK-08, STACK-09 — GitHub stars, Temporal workflow, infrastructure requirements, version
+
+### `[TEMPORAL]`
+**Temporal — Durable execution platform**
+Temporal Technologies.
+
+- **URL:** https://temporal.io/
+- **Docs:** https://docs.temporal.io/
+- **Verifies:** STACK-25 — Adoption by Netflix, Uber, Stripe (temporal.io/use-cases)
+
+### `[QDRANT]`
+**Qdrant — Vector similarity search engine**
+Qdrant Solutions GmbH. Apache 2.0 License.
+
+- **URL:** https://github.com/qdrant/qdrant
+- **Docs:** https://qdrant.tech/documentation/
+- **Verifies:** STACK-20 — Rust performance, payload filtering, hybrid search capabilities
+
+### `[MILVUS]`
+**Milvus — Open-source vector database for scalable similarity search**
+Zilliz. Apache 2.0 License.
+
+- **URL:** https://github.com/milvus-io/milvus
+- **Docs:** https://milvus.io/docs
+- **Verifies:** STACK-24 — Distributed architecture, cluster-oriented design
+
+### `[FAISS]`
+**FAISS — A library for efficient similarity search and clustering of dense vectors**
+Meta AI Research. MIT License.
+
+- **URL:** https://github.com/facebookresearch/faiss
+- **Verifies:** STACK-23 — Library not a service, no built-in persistence
+
+### `[TGI]`
+**Text Generation Inference — Hugging Face production inference server**
+Hugging Face. Apache 2.0 License.
+
+- **URL:** https://github.com/huggingface/text-generation-inference
+- **Docs:** https://huggingface.co/docs/text-generation-inference/
+- **Verifies:** STACK-19 — GPU required (NVIDIA CUDA or AMD ROCm), tensor parallelism, speculative decoding
+
 ---
 
 ## How Source IDs Are Used
