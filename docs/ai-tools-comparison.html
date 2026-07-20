@@ -70,7 +70,9 @@
 
     <section id="per-tool-deep-dive">
       <h2>2. Per-Tool Deep Dive</h2>
+    </section>
 
+    <section id="ollama">
       <h3>2.1 Ollama</h3>
       <p><strong>What it does:</strong> Local LLM inference server and interactive coding agent. Downloads, runs, and serves quantized models (GGUF format) via an OpenAI-compatible API on <code>localhost:11434</code>. As of v0.32.0 (July 2026), running <code>ollama</code> bare launches a built-in interactive agent with chat, code generation, web search, and task delegation.</p>
       <p><strong>Setup:</strong></p>
@@ -99,8 +101,9 @@ ollama pull qwen3:14b        # ~9 GB</code></pre>
       </ul>
       <p><strong>Maintenance:</strong> Very low. Single binary, auto-updates. Model files are the only disk cost.</p>
       <p><strong>Infrastructure:</strong> Single process. No databases, no queues. ~40–50 GB disk for a reasonable model set.</p>
-      <hr />
+    </section>
 
+    <section id="ai-code-review">
       <h3>2.2 ai-code-review</h3>
       <p><strong>Repo:</strong> <code>https://gitlab.com/akaabyia/ai-code-review.git</code></p>
       <p><strong>What it does:</strong> Python CLI/CI tool that analyzes MR/PR diffs using a single AI model and posts structured review comments. Supports GitLab, GitHub, Forgejo, and local Git.</p>
@@ -137,8 +140,9 @@ pipx install ai-code-review-cli</code></pre>
       </ul>
       <p><strong>Maintenance:</strong> Medium. ~8,600 LOC across 31 Python files. LangChain version management is the primary pain point. Container image needs rebuilding on dependency updates.</p>
       <p><strong>Infrastructure:</strong> Stateless. No databases, no servers. Just the CLI binary or container.</p>
-      <hr />
+    </section>
 
+    <section id="open-webui">
       <h3>2.3 Open WebUI</h3>
       <p><strong>What it does:</strong> Self-hosted web interface (ChatGPT-like) for interacting with LLMs. Connects to Ollama, OpenAI-compatible APIs, or cloud providers.</p>
       <p><strong>Setup:</strong></p>
@@ -174,8 +178,9 @@ docker run -d -p 3000:8080 \
       </ul>
       <p><strong>Maintenance:</strong> Low. Single container with persistent volume. Updates via <code>docker pull</code>. Breaking changes are rare but MCP/tool calling API is still evolving.</p>
       <p><strong>Infrastructure:</strong> One container. Optional: Ollama as backend, PostgreSQL for multi-user setups. Open WebUI Computer is a separate install (<code>pip install cptr</code>).</p>
-      <hr />
+    </section>
 
+    <section id="cursor">
       <h3>2.4 Cursor</h3>
       <p><strong>What it does:</strong> AI-powered IDE (VS Code fork) with built-in agent mode, plan mode, ask mode, skills, rules, hooks, MCP integration, SDK, and automations. Current version: 3.11 (July 2026).</p>
       <p><strong>Setup:</strong> Download and install from cursor.com. Configure AI provider (cloud by default). SDK: <code>npm install @cursor/sdk</code> (TypeScript) or <code>pip install cursor-sdk</code> (Python).</p>
@@ -204,8 +209,9 @@ docker run -d -p 3000:8080 \
       </ul>
       <p><strong>Maintenance:</strong> Zero for the IDE itself (auto-updates). Skills, rules, and hooks need version management per project.</p>
       <p><strong>Infrastructure:</strong> Desktop application or headless SDK process. No servers required. Cloud inference by default.</p>
-      <hr />
+    </section>
 
+    <section id="unifai">
       <h3>2.5 UnifAI</h3>
       <p><strong>Repo:</strong> <code>github.com/redhat-community-ai-tools/UnifAI</code></p>
       <p><strong>What it does:</strong> Multi-agent enterprise AI platform with RAG pipeline, visual blueprint builder, LangGraph/Temporal orchestration, and MCP/A2A protocol support.</p>
@@ -236,8 +242,9 @@ unifai-dev start  # full stack in tmux</code></pre>
       </ul>
       <p><strong>Maintenance:</strong> High. 7 application processes locally, 5 infra containers, Helm chart management, Keycloak SSO, Temporal workers, RabbitMQ health, Qdrant PVC management.</p>
       <p><strong>Infrastructure:</strong> MongoDB, Qdrant, RabbitMQ, Redis, Temporal, Keycloak, 5 Flask services, 2 workers, React UI. ~15–20 K8s workloads in production.</p>
-      <hr />
+    </section>
 
+    <section id="ai-workflows">
       <h3>2.6 ai-workflows</h3>
       <p><strong>Repo:</strong> <code>github.com/flightctl/ai-workflows</code></p>
       <p><strong>What it does:</strong> Collection of 14 reusable AI workflow skill packs (pure markdown) that install into Cursor, Claude Code, or Gemini CLI via symlinks. No runtime, no servers — the IDE's AI executes the instructions.</p>
@@ -267,16 +274,18 @@ cd ai-workflows
       </ul>
       <p><strong>Maintenance:</strong> Very low. <code>git pull</code> to update. ~1,400 LOC of markdown plus ~574 lines of shared protocol. No dependencies to manage.</p>
       <p><strong>Infrastructure:</strong> None. Git repo + symlinks.</p>
-      <hr />
+    </section>
 
+    <section id="karta">
       <h3>2.7 Karta</h3>
       <p><strong>Repo:</strong> <code>github.com/AdamKaabyia/karta</code></p>
       <p><strong>What it does:</strong> Kubernetes CRD that maps the structure of any workload type (PyTorchJob, RayCluster, JobSet, etc.) into a standard schema using JQ-based path expressions. Controllers and platforms can extract pod templates, replica counts, and status from any CRD without per-type adapters.</p>
       <p><strong>Why it's here:</strong> It's in the stack but it is <strong>not an AI tool</strong>. It's infrastructure for K8s workload management.</p>
       <p><strong>Relevance to AI tooling:</strong> Marginal. Only relevant if self-hosting vLLM or training workloads on K8s alongside UnifAI. Does not interact with any other tool in this comparison.</p>
       <p><strong>Recommendation:</strong> Skip unless managing diverse K8s AI workloads (PyTorchJob, RayCluster, etc.) at scale.</p>
-      <hr />
+    </section>
 
+    <section id="nomi">
       <h3>2.8 Nomi</h3>
       <p><strong>Repo:</strong> <code>github.com/klarlabs-studio/nomi</code></p>
       <p><strong>What it does:</strong> Local-first, state-driven AI agent platform. Generates a plan for review before execution, gates every tool call through a capability engine, sandboxes execution in containers or gVisor.</p>
@@ -324,8 +333,9 @@ services:
       </ul>
       <p><strong>Maintenance:</strong> Low-medium. Single Go binary + SQLite. Docker compose for the full stack. Updates via container image pull. Custom recipes and tools need manual maintenance.</p>
       <p><strong>Infrastructure:</strong> <code>nomid</code> daemon + SQLite. Optional: Docker for sandboxed execution. Pairs with Ollama for local inference.</p>
-      <hr />
+    </section>
 
+    <section id="whisper-dictate">
       <h3>2.9 whisper-dictate</h3>
       <p><strong>Repo:</strong> <code>github.com/AdamKaabyia/whisper-dictate</code></p>
       <p><strong>What it does:</strong> Offline voice-to-text dictation for Linux. Press a hotkey, speak, press again — transcribed text appears at the cursor. Uses whisper.cpp with the <code>small.en</code> model (~466 MB).</p>
@@ -352,8 +362,9 @@ cd whisper-dictate
       </ul>
       <p><strong>Maintenance:</strong> Very low. Bash script + compiled C++ binary. No Python dependencies. No updates needed unless whisper.cpp has a major release.</p>
       <p><strong>Infrastructure:</strong> None. Single binary + model file (~466 MB).</p>
-      <hr />
+    </section>
 
+    <section id="bugs-buddy">
       <h3>2.10 Bugs Buddy</h3>
       <p><strong>Repo:</strong> <code>github.com/flightctl/jira-ai-issue-solver</code> (bot account: <code>bugs-buddy-jira-ai-issue-solver[bot]</code>)</p>
       <p><strong>What it does:</strong> Autonomous Jira-ticket-to-PR bot. Assign a Jira ticket to Bugs Buddy, and it diagnoses the issue, writes a fix, runs tests, opens a PR, and handles review feedback — all without human intervention. Production-active on flightctl repos (e.g., <code>flightctl/flightctl-ui</code>).</p>
@@ -387,7 +398,6 @@ cd whisper-dictate
       <p><strong>Maintenance:</strong> Medium-high. Container images per component need rebuilding when deps change. Profile configs need updating as repos evolve. Jira/GitHub credentials rotate. ai-workflow markdown updates need syncing.</p>
       <p><strong>Infrastructure:</strong> Jira (ticket source), GitHub (PR target), container runtime for ephemeral dev containers, Claude or Gemini API (inference).</p>
     </section>
-    <hr />
 
     <section id="feature-matrix">
       <h2>3. Cross-Reference Feature Matrix</h2>
