@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Tools Comparison — AI Coding Assistant</title>
+  <link rel="stylesheet" href="../assets/shared.css" />
+</head>
+<body>
+  <nav class="top-nav" aria-label="Documentation links">
+    <div class="top-nav__brand">
+      <a href="../overview.html">Visual Overview</a>
+      <span style="color:var(--text-muted);font-weight:400;"> · Docs</span>
+    </div>
+    <div class="top-nav__pages">
+      <a href="../index.html">Home</a>
+      <a href="../process.html">Behavioral Spec</a>
+      <a href="ai-mechanics.html">AI Mechanics</a>
+      <a href="context-window.html">Context Window</a>
+      <a href="weak-model-strategies.html">Weak Model Strategies</a>
+      <a href="replication-guide.html">Replication Guide</a>
+      <a href="ai-tools-comparison.html" class="active">AI Tools</a>
+      <a href="../model-internals/transformer-architecture.html">Transformer</a>
+      <a href="../model-internals/training.html">Training</a>
+      <a href="../model-internals/the-math.html">The Math</a>
+      <a href="../orchestrator/architecture.html">Orchestrator</a>
+      <a href="../orchestrator/evaluation.html">Evaluation</a>
+      <a href="../orchestrator/implementation.html">Implementation</a>
+      <a href="../audit/claims.html">Claims</a>
+      <a href="../audit/sources.html">Sources</a>
+    </div>
+  </nav>
+  <div class="section-nav" aria-label="On-page sections">
+    <div class="section-nav__inner">
+      <a href="#technology-classification">1. Technology Classification</a>
+      <a href="#per-tool-deep-dive">2. Per-Tool Deep Dive</a>
+      <a href="#feature-matrix">3. Feature Matrix</a>
+      <a href="#overlap-analysis">4. Overlap Analysis</a>
+      <a href="#redundancy">5. Redundancy</a>
+      <a href="#practical-strategy">6. Strategy</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </div>
+  <main class="prose">
+
+    <h1>AI Tools Comparison — Capabilities, Limitations, and Strategy</h1>
+    <p>A cross-referenced comparison of every AI tool in the stack. Honest about what works, what doesn't, where things overlap, and what to do about it.</p>
+    <p>Last updated: July 2026.</p>
+    <hr />
+
+    <section id="technology-classification">
+      <h2>1. Technology Classification</h2>
+      <p>Four layers, from bottom to top:</p>
+      <pre><code>┌─────────────────────────────────────────────────────────────────┐
+│                    ORCHESTRATION LAYER                          │
+│  UnifAI · ai-workflows · Bugs Buddy · Nomi                     │
+├─────────────────────────────────────────────────────────────────┤
+│                    APPLICATION LAYER                            │
+│  ai-code-review · Open WebUI · Cursor · whisper-dictate        │
+├─────────────────────────────────────────────────────────────────┤
+│                    INFRASTRUCTURE LAYER                         │
+│  Ollama                                                         │
+├─────────────────────────────────────────────────────────────────┤
+│                    ADJACENT (not AI tools)                      │
+│  Karta                                                          │
+└─────────────────────────────────────────────────────────────────┘</code></pre>
+      <p><strong>Infrastructure</strong> provides model access — the brains. <strong>Applications</strong> use those brains for specific tasks. <strong>Orchestration</strong> coordinates multiple agents or workflows. <strong>Adjacent</strong> is in the stack but solves a different problem.</p>
+    </section>
+    <hr />
+
+    <section id="per-tool-deep-dive">
+      <h2>2. Per-Tool Deep Dive</h2>
+
+      <h3>2.1 Ollama</h3>
+      <p><strong>What it does:</strong> Local LLM inference server and interactive coding agent. Downloads, runs, and serves quantized models (GGUF format) via an OpenAI-compatible API on <code>localhost:11434</code>. As of v0.32.0 (July 2026), running <code>ollama</code> bare launches a built-in interactive agent with chat, code generation, web search, and task delegation.</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code>curl -fsSL https://ollama.com/install.sh | sh
+ollama pull qwen3.5:9b       # ~6.6 GB, 256K context, multimodal
+ollama pull qwen3:14b        # ~9 GB</code></pre>
+      <p>Time to first use: ~5 minutes (plus model download).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>Run any GGUF model locally (CPU or GPU)</li>
+        <li>OpenAI-compatible REST API (<code>/api/chat</code>, <code>/api/generate</code>)</li>
+        <li>Model management (pull, list, delete, create custom Modelfiles)</li>
+        <li>Concurrent model serving with automatic memory management</li>
+        <li>Works offline after model download</li>
+        <li>Native tool calling with structured JSON (Qwen3, Gemma 4, etc.)</li>
+        <li>Interactive agent mode (v0.32+): chat, code, web search, and task delegation from the terminal</li>
+        <li>GUI integrations via <code>ollama launch chatgpt</code></li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>CPU-only on 64 GB RAM:</strong> ~3–8 tok/s for 70B Q4 models. Fine for single queries, painfully slow for agentic loops requiring 20+ back-and-forth calls.</li>
+        <li><strong>No plan-approve-execute pattern.</strong> The interactive agent acts immediately — no plan review step.</li>
+        <li><strong>No multi-model orchestration.</strong> Serves one model at a time per request.</li>
+        <li><strong>No RAG, no memory, no conversation persistence.</strong> Stateless by design.</li>
+        <li><strong>Agent mode is terminal-only.</strong> No web dashboard — pair with Open WebUI for a browser-based chat interface.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Very low. Single binary, auto-updates. Model files are the only disk cost.</p>
+      <p><strong>Infrastructure:</strong> Single process. No databases, no queues. ~40–50 GB disk for a reasonable model set.</p>
+      <hr />
+
+      <h3>2.2 ai-code-review</h3>
+      <p><strong>Repo:</strong> <code>https://gitlab.com/akaabyia/ai-code-review.git</code></p>
+      <p><strong>What it does:</strong> Python CLI/CI tool that analyzes MR/PR diffs using a single AI model and posts structured review comments. Supports GitLab, GitHub, Forgejo, and local Git.</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code># CI (primary):
+# Add container image to .gitlab-ci.yml — 5-minute setup
+image: registry.gitlab.com/redhat/edge/ci-cd/ai-code-review:latest
+
+# CLI:
+pipx install ai-code-review-cli</code></pre>
+      <p>Time to first use: ~5 minutes (CI snippet + API key).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>Multi-platform CI integration (GitLab CI, GitHub Actions, Forgejo Actions)</li>
+        <li>Local review of uncommitted changes (<code>--local</code>)</li>
+        <li>Remote MR/PR analysis from terminal</li>
+        <li>6 AI providers: Gemini (default), Anthropic, OpenAI, Ollama, Gemini Vertex, Anthropic Vertex</li>
+        <li>Two-phase synthesis: fast model summarizes prior comments so review doesn't repeat stale feedback</li>
+        <li>Smart skip: draft MRs, WIP, dependency bumps, bot PRs</li>
+        <li>Project context via <code>.ai_review/project.md</code></li>
+        <li>YAML config, env vars, CLI flags (4-layer priority)</li>
+        <li>Structured output via Pydantic models + Jinja2 templates</li>
+        <li>Context generation tool (<code>ai-generate-context</code>)</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>Single-pass review.</strong> One model, one shot. No verification, no claims audit, no adversarial debate.</li>
+        <li><strong>No formal verdict.</strong> Produces informational comments, not Approve/Request-changes.</li>
+        <li><strong>No learning across reviews.</strong> Each review is independent — no project memory, no model accuracy tracking.</li>
+        <li><strong>No RAG.</strong> Cannot ingest documentation for context-aware review beyond the static <code>project.md</code> file.</li>
+        <li><strong>LangChain coupling.</strong> 24 runtime dependencies including heavy grpc/protobuf stack. LangChain major version bumps break things.</li>
+        <li><strong>Ollama context limited to 16K/24K.</strong> Even with <code>--big-diffs</code>, local reviews are constrained compared to cloud models.</li>
+        <li><strong>No agentic investigation.</strong> Cannot fetch additional files, search code, or follow up on hypotheses.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Medium. ~8,600 LOC across 31 Python files. LangChain version management is the primary pain point. Container image needs rebuilding on dependency updates.</p>
+      <p><strong>Infrastructure:</strong> Stateless. No databases, no servers. Just the CLI binary or container.</p>
+      <hr />
+
+      <h3>2.3 Open WebUI</h3>
+      <p><strong>What it does:</strong> Self-hosted web interface (ChatGPT-like) for interacting with LLMs. Connects to Ollama, OpenAI-compatible APIs, or cloud providers.</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code># Docker (simplest):
+docker run -d -p 3000:8080 \
+  --add-host=host.docker.internal:host-gateway \
+  -v open-webui:/app/backend/data \
+  --name open-webui \
+  ghcr.io/open-webui/open-webui:main</code></pre>
+      <p>Time to first use: ~3 minutes.</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>ChatGPT-like web interface with conversation history</li>
+        <li>Model management (pull/delete Ollama models from the UI)</li>
+        <li>Native function calling is the default mode (v0.10.0+) — models autonomously decide when to use tools</li>
+        <li>Built-in agentic tools: web search (with autonomous link-following), image generation, code interpreter, knowledge base retrieval</li>
+        <li>RAG: document upload and retrieval with 9 vector database backends, hybrid BM25 + vector search</li>
+        <li>Multi-user support with role-based access</li>
+        <li>MCP server integration for external tools</li>
+        <li>Custom tool/function/event plugins (Python)</li>
+        <li>Open WebUI Computer (<code>cptr</code>): serves your full machine (files, terminal, git, editor) to any browser — full AI workstation from any device (v0.10.0+)</li>
+        <li>Streamed reasoning display for models that "think" before responding (v0.10.2)</li>
+        <li>Event functions: hooks into system events (sign-ups, config changes, file uploads) for automation</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>No plan-before-execute.</strong> Tools fire immediately when the model decides. No approval workflow.</li>
+        <li><strong>Agentic mode needs large models.</strong> Under 30B parameters, models produce malformed JSON or fail multi-step tool chains. On 64 GB CPU-only, this means only 14B–30B models are reliable for tool calling.</li>
+        <li><strong>No task delegation or persistent task state.</strong> It's a chat interface, not a task runner. No "submit a goal, come back later for the result."</li>
+        <li><strong>No shell access by default.</strong> Code interpreter runs in sandbox. Real shell commands require Open WebUI Computer or custom tool plugins.</li>
+        <li><strong>Tool calling is unreliable on small local models.</strong> The docs explicitly state small models "often produce malformed JSON or fail multi-step tool chains" and the fix is "use a stronger model," not a workaround.</li>
+        <li><strong>No audit trail for tool actions.</strong> No hash-chained log of what was executed and why.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Low. Single container with persistent volume. Updates via <code>docker pull</code>. Breaking changes are rare but MCP/tool calling API is still evolving.</p>
+      <p><strong>Infrastructure:</strong> One container. Optional: Ollama as backend, PostgreSQL for multi-user setups. Open WebUI Computer is a separate install (<code>pip install cptr</code>).</p>
+      <hr />
+
+      <h3>2.4 Cursor</h3>
+      <p><strong>What it does:</strong> AI-powered IDE (VS Code fork) with built-in agent mode, plan mode, ask mode, skills, rules, hooks, MCP integration, SDK, and automations. Current version: 3.11 (July 2026).</p>
+      <p><strong>Setup:</strong> Download and install from cursor.com. Configure AI provider (cloud by default). SDK: <code>npm install @cursor/sdk</code> (TypeScript) or <code>pip install cursor-sdk</code> (Python).</p>
+      <p>Time to first use: ~2 minutes (IDE), ~5 minutes (SDK).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>Agent mode: multi-file code editing, tool calling (shell, file read/write, grep, git)</li>
+        <li>Plan mode: generates implementation plan for review before execution</li>
+        <li>Ask mode: read-only codebase exploration</li>
+        <li>Skills system: reusable markdown instruction packs (supports ai-workflows)</li>
+        <li>Rules: persistent AI guidance per project (<code>.cursor/rules/</code>)</li>
+        <li>Hooks: automation around agent events, including cloud agent hooks (<code>beforeSubmitPrompt</code>, <code>afterAgentResponse</code>, <code>afterAgentThought</code>, <code>stop</code>, <code>subagentStart</code>)</li>
+        <li>MCP: external tool integration</li>
+        <li>SDK: programmatic headless agent execution from TypeScript or Python — runs in CI/CD, scripts, and production services with local or cloud runtimes</li>
+        <li>Sub-agents: task delegation to parallel workers</li>
+        <li>Side Chats (v3.11): parallel context-aware conversations without derailing the main agent</li>
+        <li>Agent Transcript Search: full-text search across thousands of past conversations</li>
+        <li>Automations: always-on agents with GitHub and Slack triggers</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>SDK is headless but requires subscription.</strong> The SDK enables server-side and CI agent execution, but still requires a Cursor API key and subscription.</li>
+        <li><strong>Cloud model dependency.</strong> Local models via Ollama are supported but less capable than cloud models for agent tasks.</li>
+        <li><strong>IDE-bound context (without SDK).</strong> In the IDE, the agent's understanding is limited to the open workspace. The SDK's cloud runtime clones the repo into an isolated VM.</li>
+        <li><strong>Subscription required</strong> for full agent capabilities.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Zero for the IDE itself (auto-updates). Skills, rules, and hooks need version management per project.</p>
+      <p><strong>Infrastructure:</strong> Desktop application or headless SDK process. No servers required. Cloud inference by default.</p>
+      <hr />
+
+      <h3>2.5 UnifAI</h3>
+      <p><strong>Repo:</strong> <code>github.com/redhat-community-ai-tools/UnifAI</code></p>
+      <p><strong>What it does:</strong> Multi-agent enterprise AI platform with RAG pipeline, visual blueprint builder, LangGraph/Temporal orchestration, and MCP/A2A protocol support.</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code>pipx install -e local-development/
+unifai-dev init   # venvs, .env, infra containers, Keycloak
+unifai-dev start  # full stack in tmux</code></pre>
+      <p>Time to first use: ~1–2 hours (local dev), ~45 minutes (K8s/OpenShift with Helm).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>YAML blueprints define multi-agent workflow graphs</li>
+        <li>Visual drag-and-drop blueprint builder in React UI</li>
+        <li>RAG pipeline: Slack, docs → Qdrant vectors → agent retrieval</li>
+        <li>LangGraph (local) or Temporal (production) execution engines</li>
+        <li>MCP and A2A as first-class blueprint nodes</li>
+        <li>Multi-user with Keycloak SSO</li>
+        <li>Real-time NDJSON streaming of execution progress</li>
+        <li>Blueprint versioning and session audit in MongoDB</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>Heavy infrastructure.</strong> Requires MongoDB, Qdrant, RabbitMQ, Redis, Temporal, Keycloak — 5 stateful services minimum. Not viable on a single laptop for sustained production use.</li>
+        <li><strong>22 Helm charts</strong> for K8s deployment. Significant ops burden.</li>
+        <li><strong>No standalone CLI mode.</strong> Must run the full platform stack to use even a simple workflow.</li>
+        <li><strong>Blueprint logic lives in the UI.</strong> Review logic is configured in the UnifAI web interface, not in version-controlled code. This creates a split-brain problem: code in Git vs workflow config in MongoDB.</li>
+        <li><strong>LLM provider integration is per-node.</strong> Each blueprint node configures its own model — no centralized model registry.</li>
+        <li><strong>Young project.</strong> Latest commit is a Redis timeout fix and bug fixes. Expect breaking changes.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> High. 7 application processes locally, 5 infra containers, Helm chart management, Keycloak SSO, Temporal workers, RabbitMQ health, Qdrant PVC management.</p>
+      <p><strong>Infrastructure:</strong> MongoDB, Qdrant, RabbitMQ, Redis, Temporal, Keycloak, 5 Flask services, 2 workers, React UI. ~15–20 K8s workloads in production.</p>
+      <hr />
+
+      <h3>2.6 ai-workflows</h3>
+      <p><strong>Repo:</strong> <code>github.com/flightctl/ai-workflows</code></p>
+      <p><strong>What it does:</strong> Collection of 14 reusable AI workflow skill packs (pure markdown) that install into Cursor, Claude Code, or Gemini CLI via symlinks. No runtime, no servers — the IDE's AI executes the instructions.</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code>git clone https://github.com/flightctl/ai-workflows.git
+cd ai-workflows
+./install.sh cursor                    # user-level, all workflows
+./install.sh cursor --workflows bugfix # selective</code></pre>
+      <p>Time to first use: ~2 minutes.</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>14 workflows: bugfix, code-review, docs-writer, triage, PRD, design, implement, e2e, cve-fix, ai-ready, kcs, rebase-stack, sizing, skill-reviewer</li>
+        <li>Phase-based execution: each workflow has discrete steps (e.g., bugfix: assess → diagnose → reproduce → fix → test → review → document → PR)</li>
+        <li>Unattended mode: fully automated fix-review-iterate cycles</li>
+        <li>Zero infrastructure — pure markdown skills</li>
+        <li>Project-level overrides via <code>.workflows/{name}/skills/{phase}.md</code></li>
+        <li>Portable across IDEs (Cursor, Claude Code, Gemini CLI)</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>No runtime of its own.</strong> Behavior depends entirely on the host IDE's AI model quality. A weak model will execute the workflow poorly.</li>
+        <li><strong>No forge integration.</strong> Cannot post to GitLab/GitHub MRs. Local working tree only.</li>
+        <li><strong>Same-model reviewer bias.</strong> The code-review workflow uses the IDE's model to review its own output — no independent verification.</li>
+        <li><strong>No persistence.</strong> Workflow state lives only in the IDE's conversation context. Close the chat, lose the context.</li>
+        <li><strong>No API.</strong> Cannot be triggered from CI/CD or scripts. IDE-only.</li>
+        <li><strong>Limited observability.</strong> No execution logs, no audit trail, no metrics.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Very low. <code>git pull</code> to update. ~1,400 LOC of markdown plus ~574 lines of shared protocol. No dependencies to manage.</p>
+      <p><strong>Infrastructure:</strong> None. Git repo + symlinks.</p>
+      <hr />
+
+      <h3>2.7 Karta</h3>
+      <p><strong>Repo:</strong> <code>github.com/AdamKaabyia/karta</code></p>
+      <p><strong>What it does:</strong> Kubernetes CRD that maps the structure of any workload type (PyTorchJob, RayCluster, JobSet, etc.) into a standard schema using JQ-based path expressions. Controllers and platforms can extract pod templates, replica counts, and status from any CRD without per-type adapters.</p>
+      <p><strong>Why it's here:</strong> It's in the stack but it is <strong>not an AI tool</strong>. It's infrastructure for K8s workload management.</p>
+      <p><strong>Relevance to AI tooling:</strong> Marginal. Only relevant if self-hosting vLLM or training workloads on K8s alongside UnifAI. Does not interact with any other tool in this comparison.</p>
+      <p><strong>Recommendation:</strong> Skip unless managing diverse K8s AI workloads (PyTorchJob, RayCluster, etc.) at scale.</p>
+      <hr />
+
+      <h3>2.8 Nomi</h3>
+      <p><strong>Repo:</strong> <code>github.com/klarlabs-studio/nomi</code></p>
+      <p><strong>What it does:</strong> Local-first, state-driven AI agent platform. Generates a plan for review before execution, gates every tool call through a capability engine, sandboxes execution in containers or gVisor.</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code># docker-compose.yml on the AI laptop
+services:
+  ollama:
+    image: ollama/ollama
+    ports: ["11434:11434"]
+    volumes: [ollama:/root/.ollama]
+  nomid:
+    image: ghcr.io/klarlabs-studio/nomi:latest
+    environment:
+      NOMI_BIND: "0.0.0.0"
+    ports: ["8080:8080"]
+    volumes: [nomi-data:/data]
+    depends_on: [ollama]</code></pre>
+      <p>Time to first use: ~15 minutes (Docker compose + Ollama model pull).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>Plan-review-before-execute state machine — the core differentiator</li>
+        <li>REST API: <code>POST /runs</code> with a goal, poll for <code>plan_review</code> state, approve/edit/reject</li>
+        <li>Capability-gated tools: <code>allow</code> (auto-proceed), <code>ask</code> (pause for approval), <code>deny</code> (blocked)</li>
+        <li>Sandboxed execution: Docker containers or gVisor, with three-layer network egress isolation (<code>--network=none</code> default, DNS allowlist, optional eBPF cgroup_skb filter)</li>
+        <li>BYO LLM: Ollama, Anthropic, OpenAI</li>
+        <li>Hash-chained, tamper-evident audit log (SHA-256)</li>
+        <li>Headless mode: run on a server, access via API from anywhere</li>
+        <li>Replan-on-failure with self-repair retry loop</li>
+        <li>Scheduled runs (natural-language cron)</li>
+        <li>Messaging integrations: Telegram, Slack, Discord, WhatsApp</li>
+        <li>Browser automation via Scout as a first-class tool</li>
+        <li>Recipe registry with built-in catalog and signed YAML bundles</li>
+        <li>Skill induction: heuristic + embedding clustering + LLM synthesis for auto-learning preferences</li>
+        <li>Public <code>pkg/agent</code> runtime API: embeddable agent runtime with trajectory tracking, subagents, and reflection</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>Extremely young project.</strong> v0.2.4, created May 2026, 0 GitHub stars, 2 contributors. Expect breaking changes, missing features, and possible abandonment risk.</li>
+        <li><strong>CPU-only agentic performance.</strong> On 64 GB with a 70B Q4 model at ~1–2 tok/s (DDR5) or ~0.5–1 tok/s (DDR4), a 5-turn agentic workflow would take ~30 minutes. A 14B model runs at ~5–7 tok/s — tolerable but still slow for multi-step plans.</li>
+        <li><strong>No built-in code review workflow.</strong> You'd need to build this as a custom recipe/agent configuration.</li>
+        <li><strong>No built-in RAG.</strong> Unlike UnifAI, there's no vector database or document ingestion pipeline.</li>
+        <li><strong>Single-user by design.</strong> <code>nomid</code> runs as one daemon for one user. No multi-tenant support.</li>
+        <li><strong>Tauri desktop UI is optional.</strong> Headless mode works but the web dashboard is not a full-featured UI — it's the Tauri desktop app or raw API calls.</li>
+        <li><strong>Tool ecosystem is growing but still limited.</strong> Shell, files, HTTP, browser (Scout), LLM chat — but no native Git operations, no GitLab/Jira integration. You'd write those as custom tools.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Low-medium. Single Go binary + SQLite. Docker compose for the full stack. Updates via container image pull. Custom recipes and tools need manual maintenance.</p>
+      <p><strong>Infrastructure:</strong> <code>nomid</code> daemon + SQLite. Optional: Docker for sandboxed execution. Pairs with Ollama for local inference.</p>
+      <hr />
+
+      <h3>2.9 whisper-dictate</h3>
+      <p><strong>Repo:</strong> <code>github.com/AdamKaabyia/whisper-dictate</code></p>
+      <p><strong>What it does:</strong> Offline voice-to-text dictation for Linux. Press a hotkey, speak, press again — transcribed text appears at the cursor. Uses whisper.cpp with the <code>small.en</code> model (~466 MB).</p>
+      <p><strong>Setup:</strong></p>
+      <pre><code>git clone https://github.com/AdamKaabyia/whisper-dictate.git
+cd whisper-dictate
+./install.sh  # builds whisper.cpp, downloads model, sets up keybinding</code></pre>
+      <p>Time to first use: ~5 minutes (build + model download).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>Fully offline — no APIs, no accounts, no internet after installation</li>
+        <li>CPU-only, ~3 second transcription on a modern laptop</li>
+        <li>Works in any application (terminal, browser, Slack, IDE)</li>
+        <li>Custom vocabulary via <code>~/.config/dictate-whisper/prompt.txt</code></li>
+        <li>Wayland (ydotool) and X11 (xdotool) support</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>English only</strong> (<code>small.en</code> model). Multilingual models are available but not configured by default.</li>
+        <li><strong>Linux + GNOME only</strong> for automatic keybinding. Other DEs need manual shortcut setup.</li>
+        <li><strong>Not an LLM.</strong> Transcribes speech to text — no understanding, no reasoning, no commands.</li>
+        <li><strong>No streaming transcription.</strong> Records entire utterance, then transcribes in batch.</li>
+        <li><strong>Wayland quirks.</strong> <code>ydotoold</code> daemon must be running with accessible socket. Permission issues are common.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Very low. Bash script + compiled C++ binary. No Python dependencies. No updates needed unless whisper.cpp has a major release.</p>
+      <p><strong>Infrastructure:</strong> None. Single binary + model file (~466 MB).</p>
+      <hr />
+
+      <h3>2.10 Bugs Buddy</h3>
+      <p><strong>Repo:</strong> <code>github.com/flightctl/jira-ai-issue-solver</code> (bot account: <code>bugs-buddy-jira-ai-issue-solver[bot]</code>)</p>
+      <p><strong>What it does:</strong> Autonomous Jira-ticket-to-PR bot. Assign a Jira ticket to Bugs Buddy, and it diagnoses the issue, writes a fix, runs tests, opens a PR, and handles review feedback — all without human intervention. Production-active on flightctl repos (e.g., <code>flightctl/flightctl-ui</code>).</p>
+      <p><strong>Setup:</strong></p>
+      <ul>
+        <li>Profile-based configuration per component (one profile per repo/service)</li>
+        <li>Container images built per project (ephemeral dev environments)</li>
+        <li>Jira + GitHub integration credentials (webhook, API tokens)</li>
+        <li>ai-workflows installed inside the container for the AI agent loop</li>
+      </ul>
+      <p>Time to first use: ~1–2 hours (container images + credential wiring + profile tuning per component).</p>
+      <p><strong>Capabilities:</strong></p>
+      <ul>
+        <li>Containerized AI sessions — each ticket gets a fresh, isolated dev container with the full repo, deps, and tooling</li>
+        <li>ai-workflows integration — uses the same bugfix/implement skill packs as Cursor, ensuring consistent methodology</li>
+        <li>Session continuity — agent can resume work after interruptions or partial progress</li>
+        <li>Crash recovery — container failures don't lose state; the bot can restart where it left off</li>
+        <li>Per-comment PR replies — responds to individual review comments on its own PRs, iterating until approval</li>
+        <li>Guardrails: circuit breaker (abort after N consecutive failures), cost budgets (token spend caps), retry caps, concurrency limits, bot-loop prevention (won't respond to its own comments)</li>
+        <li>Jira attachment support — reads screenshots, logs, and files attached to tickets for diagnostic context</li>
+      </ul>
+      <p><strong>Hard limitations:</strong></p>
+      <ul>
+        <li><strong>Claude and Gemini only.</strong> Supports two AI providers but no Ollama or local model fallback.</li>
+        <li><strong>GitHub-only.</strong> No GitLab, no Forgejo. PRs are created on GitHub exclusively.</li>
+        <li><strong>No pre-execution approval gate.</strong> Unlike Nomi, there's no plan-review-before-execute step. The bot acts autonomously once a ticket is assigned.</li>
+        <li><strong>flightctl-specific.</strong> Built for the flightctl ecosystem. Not a general-purpose bot you can drop into any project without adaptation.</li>
+        <li><strong>Write access trust surface.</strong> The bot has full push access to the repo and creates PRs autonomously. Guardrails mitigate risk, but there's no human approval before code is written.</li>
+        <li><strong>No local/offline mode.</strong> Requires Jira, GitHub, Gemini API, and container runtime — fully cloud-dependent.</li>
+      </ul>
+      <p><strong>Maintenance:</strong> Medium-high. Container images per component need rebuilding when deps change. Profile configs need updating as repos evolve. Jira/GitHub credentials rotate. ai-workflow markdown updates need syncing.</p>
+      <p><strong>Infrastructure:</strong> Jira (ticket source), GitHub (PR target), container runtime for ephemeral dev containers, Claude or Gemini API (inference).</p>
+    </section>
+    <hr />
+
+    <section id="feature-matrix">
+      <h2>3. Cross-Reference Feature Matrix</h2>
+      <table>
+        <thead>
+          <tr>
+            <th></th>
+            <th>Ollama</th>
+            <th>ai-code-review</th>
+            <th>Open WebUI</th>
+            <th>Cursor</th>
+            <th>UnifAI</th>
+            <th>ai-workflows</th>
+            <th>Bugs Buddy</th>
+            <th>Nomi</th>
+            <th>whisper-dictate</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Runs locally</strong></td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>Partial</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td><strong>Runs offline</strong></td>
+            <td>Yes</td>
+            <td>With Ollama</td>
+            <td>With Ollama</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Needs IDE AI</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td><strong>Plan-before-execute</strong></td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>N/A</td>
+          </tr>
+          <tr>
+            <td><strong>Tool calling / agent</strong></td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>Via IDE</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td><strong>REST API</strong></td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>SDK</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td><strong>Multi-model</strong></td>
+            <td>No</td>
+            <td>No (1 per run)</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Per-node</td>
+            <td>Via IDE</td>
+            <td>Yes</td>
+            <td>Yes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td><strong>Approval workflow</strong></td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Manual</td>
+            <td>No</td>
+            <td>Manual</td>
+            <td>Via PR</td>
+            <td>Yes</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td><strong>Code review</strong></td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>Via BP</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td><strong>CI/CD integration</strong></td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>SDK</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>API</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <td><strong>GitLab</strong></td>
+            <td>N/A</td>
+            <td>Yes</td>
+            <td>N/A</td>
+            <td>N/A</td>
+            <td>Via BP</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>N/A</td>
+          </tr>
+          <tr>
+            <td><strong>GitHub</strong></td>
+            <td>N/A</td>
+            <td>Yes</td>
+            <td>N/A</td>
+            <td>N/A</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Yes</td>
+            <td>No</td>
+            <td>N/A</td>
+          </tr>
+          <tr>
+            <td><strong>Forgejo</strong></td>
+            <td>N/A</td>
+            <td>Yes</td>
+            <td>N/A</td>
+            <td>N/A</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>N/A</td>
+          </tr>
+          <tr>
+            <td><strong>Speech input</strong></td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Yes</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    <hr />
+
+    <section id="overlap-analysis">
+      <h2>4. Overlap and Duplication Analysis</h2>
+
+      <h3>4.1 Code Review — Three Tools, Complementary Stages</h3>
+      <p>Three tools do code review. They cover different lifecycle stages and are complementary:</p>
+      <pre><code>Developer writes code                  Ticket assigned to Bugs Buddy
+    │                                      │
+    ▼                                      ▼
+┌─────────────────────────────┐  ┌─────────────────────────────┐
+│ ai-workflows /code-review   │  │ Bugs Buddy (ai-workflows)   │  ← Autonomous: ticket to PR
+│ (local uncommitted changes) │  │ (containerized dev env)     │
+└──────────────┬──────────────┘  └──────────────┬──────────────┘
+               │ push                           │ PR created
+               ▼                                ▼
+┌─────────────────────────────────────────────────────────────────┐
+│ ai-code-review --post             ← CI gate: reviews all PRs   │
+│ (GitLab/GitHub/Forgejo CI)          (human and bot alike)       │
+└─────────────────────────────────────────────────────────────────┘</code></pre>
+      <p>ai-workflows handles the local pre-commit check, Bugs Buddy automates simple tickets end-to-end, and ai-code-review gates all PRs in CI (human and bot alike).</p>
+
+      <h3>4.2 Orchestration Overlap</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Dimension</th>
+            <th>UnifAI</th>
+            <th>ai-workflows</th>
+            <th>Nomi</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>What it orchestrates</td>
+            <td>Server-side agent graphs</td>
+            <td>IDE agent prompt phases</td>
+            <td>Task plans with tool calls</td>
+          </tr>
+          <tr>
+            <td>Runtime</td>
+            <td>Full platform (5 DBs)</td>
+            <td>None (IDE executes)</td>
+            <td>Single daemon + SQLite</td>
+          </tr>
+          <tr>
+            <td>Persistence</td>
+            <td>MongoDB + Qdrant</td>
+            <td>Git repo</td>
+            <td>SQLite + hash-chained log</td>
+          </tr>
+          <tr>
+            <td>Plan-before-execute</td>
+            <td>No</td>
+            <td>No</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <td>Multi-user</td>
+            <td>Yes (Keycloak)</td>
+            <td>No</td>
+            <td>No</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>These three are <strong>not interchangeable</strong>. ai-workflows is cheapest to run everywhere. UnifAI is the enterprise play. Nomi is the only one with true plan-approve-execute.</p>
+    </section>
+    <hr />
+
+    <section id="redundancy">
+      <h2>5. Redundancy vs Maintainability</h2>
+
+      <h3>The Core Tension</h3>
+      <p>More tools = <strong>more resilience</strong>. If one cloud provider goes down, Ollama keeps working locally. If ai-code-review breaks in CI, ai-workflows still covers you in the IDE. If the AI laptop is offline, Cursor + cloud models covers you.</p>
+      <p>More tools = <strong>more maintenance</strong>. Every tool has its own:</p>
+      <ul>
+        <li>Credential set (API keys, tokens)</li>
+        <li>Update cadence (LangChain bumps, model roster changes, endpoint URL rotations)</li>
+        <li>Failure modes (VPN drops, model unavailability, container registry auth)</li>
+        <li>Configuration format (YAML, env vars, JSON, UI-based)</li>
+      </ul>
+
+      <h3>Recommendation: What to Keep, Evaluate, and Skip</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Action</th>
+            <th>Tool</th>
+            <th>Rationale</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>KEEP</strong></td>
+            <td>Ollama</td>
+            <td>Foundation. Zero-maintenance local inference.</td>
+          </tr>
+          <tr>
+            <td><strong>KEEP</strong></td>
+            <td>Open WebUI</td>
+            <td>Chat interface for Ollama. Low maintenance.</td>
+          </tr>
+          <tr>
+            <td><strong>KEEP</strong></td>
+            <td>ai-code-review</td>
+            <td>Production CI gate. Multi-platform. Self-contained.</td>
+          </tr>
+          <tr>
+            <td><strong>KEEP</strong></td>
+            <td>ai-workflows</td>
+            <td>Zero-infra IDE skills. Covers pre-commit and SDLC phases.</td>
+          </tr>
+          <tr>
+            <td><strong>KEEP</strong></td>
+            <td>Cursor</td>
+            <td>Primary IDE. Already in daily use.</td>
+          </tr>
+          <tr>
+            <td><strong>KEEP</strong></td>
+            <td>whisper-dictate</td>
+            <td>Zero-maintenance voice input. Nice to have on the AI laptop.</td>
+          </tr>
+          <tr>
+            <td><strong>EVALUATE</strong></td>
+            <td>Bugs Buddy</td>
+            <td>Most mature ticket-to-PR automation. Uses ai-workflows. Currently Claude/Gemini + GitHub only.</td>
+          </tr>
+          <tr>
+            <td><strong>EVALUATE</strong></td>
+            <td>Nomi</td>
+            <td>Best candidate for the plan-approve-execute vision on the AI laptop. Worth a PoC.</td>
+          </tr>
+          <tr>
+            <td><strong>EVALUATE</strong></td>
+            <td>UnifAI</td>
+            <td>Worth running if the team adopts it. Too heavy for personal use on a laptop.</td>
+          </tr>
+          <tr>
+            <td><strong>SKIP</strong></td>
+            <td>Karta</td>
+            <td>Not relevant to AI tooling. Only matters if managing K8s AI workloads.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    <hr />
+
+    <section id="practical-strategy">
+      <h2>6. How to Leverage — Practical Strategy</h2>
+
+      <h3>The Layered Stack</h3>
+      <pre><code>┌─────────────────────────────────────────────────────┐
+│              YOUR WORKFLOW (when to use what)        │
+│                                                     │
+│  1. Thinking out loud     → whisper-dictate         │
+│  2. Exploring / chatting  → Open WebUI + Ollama     │
+│  3. Writing code          → Cursor + ai-workflows   │
+│  4. Pre-commit review     → ai-workflows /code-review│
+│  5. Push / MR created     → ai-code-review (CI)     │
+│  5b. Simple bug tickets   → Bugs Buddy (autonomous) │
+│  6. Autonomous tasks      → Nomi (future)           │
+└─────────────────────────────────────────────────────┘</code></pre>
+
+      <h3>Concrete Recommendations</h3>
+      <p><strong>For every project (zero setup):</strong></p>
+      <ul>
+        <li>Install ai-workflows into Cursor: <code>./install.sh cursor</code></li>
+        <li>Use <code>/bugfix-start</code>, <code>/code-review-start</code>, <code>/implement-start</code> daily</li>
+      </ul>
+      <p><strong>For GitLab/GitHub projects (5-minute setup):</strong></p>
+      <ul>
+        <li>Add ai-code-review container to CI pipeline</li>
+        <li>Set <code>AI_API_KEY</code> in CI variables</li>
+        <li>Every MR gets an automated review comment</li>
+      </ul>
+      <p><strong>For GitHub projects using ai-workflows (evaluate):</strong></p>
+      <ul>
+        <li>Bugs Buddy for autonomous ticket-to-PR on simple bug tickets</li>
+        <li>Pair with ai-code-review in CI so the bot's PRs get the same automated review as human PRs</li>
+      </ul>
+      <p><strong>For the AI laptop (new setup):</strong></p>
+      <ul>
+        <li>Ollama + Open WebUI for chat and exploration</li>
+        <li>whisper-dictate for voice-to-text input</li>
+        <li>Nomi (PoC) for plan-approve-execute autonomous tasks</li>
+      </ul>
+    </section>
+    <hr />
+
+    <section id="sources">
+      <h2>Sources</h2>
+      <p>This analysis is based on:</p>
+      <ul>
+        <li>Direct file reads from cloned repos on disk (README, models.yaml, requirements.txt, pyproject.toml, source code)</li>
+        <li>Cross-referenced research agents comparing code review tools, orchestration platforms, and infrastructure options</li>
+        <li>Web research on Nomi (klarlabs-studio/nomi), Open WebUI v0.10 agentic mode, and Ollama CPU performance</li>
+        <li>Actual experience from prior conversations and working sessions</li>
+      </ul>
+    </section>
+
+  </main>
+  <footer>
+    AI Coding Assistant Documentation · <a href="../overview.html">Visual Overview</a> · <a href="../audit/claims.html">Claims Registry</a> · <a href="../audit/sources.html">Sources</a>
+  </footer>
+  <script src="../assets/shared.js"></script>
+</body>
+</html>
