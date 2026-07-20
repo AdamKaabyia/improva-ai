@@ -77,7 +77,7 @@ Time to first use: ~5 minutes (plus model download).
 
 ### 2.2 ai-code-review
 
-**Repo:** `https://gitlab.com/akaabyia/ai-code-review.git`
+**Repo:** `gitlab.com/redhat/edge/ci-cd/ai-code-review` (upstream). Fork with patches and container image: `gitlab.com/akaabyia/ai-code-review`
 
 **What it does:** Python CLI/CI tool that analyzes MR/PR diffs using a single AI model and posts structured review comments. Supports GitLab, GitHub, Forgejo, and local Git.
 
@@ -85,7 +85,7 @@ Time to first use: ~5 minutes (plus model download).
 ```bash
 # CI (primary):
 # Add container image to .gitlab-ci.yml — 5-minute setup
-image: registry.gitlab.com/redhat/edge/ci-cd/ai-code-review:latest
+image: quay.io/akaabyia/ai-code-review:latest
 
 # CLI:
 pipx install ai-code-review-cli

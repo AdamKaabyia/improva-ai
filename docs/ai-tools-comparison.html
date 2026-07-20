@@ -66,7 +66,6 @@
 └─────────────────────────────────────────────────────────────────┘</code></pre>
       <p><strong>Infrastructure</strong> provides model access — the brains. <strong>Applications</strong> use those brains for specific tasks. <strong>Orchestration</strong> coordinates multiple agents or workflows. <strong>Adjacent</strong> is in the stack but solves a different problem.</p>
     </section>
-    <hr />
 
     <section id="per-tool-deep-dive">
       <h2>2. Per-Tool Deep Dive</h2>
@@ -105,12 +104,12 @@ ollama pull qwen3:14b        # ~9 GB</code></pre>
 
     <section id="ai-code-review">
       <h3>2.2 ai-code-review</h3>
-      <p><strong>Repo:</strong> <code>https://gitlab.com/akaabyia/ai-code-review.git</code></p>
+      <p><strong>Repo:</strong> <code>gitlab.com/redhat/edge/ci-cd/ai-code-review</code> (upstream). Fork with patches and container image: <code>gitlab.com/akaabyia/ai-code-review</code></p>
       <p><strong>What it does:</strong> Python CLI/CI tool that analyzes MR/PR diffs using a single AI model and posts structured review comments. Supports GitLab, GitHub, Forgejo, and local Git.</p>
       <p><strong>Setup:</strong></p>
       <pre><code># CI (primary):
 # Add container image to .gitlab-ci.yml — 5-minute setup
-image: registry.gitlab.com/redhat/edge/ci-cd/ai-code-review:latest
+image: quay.io/akaabyia/ai-code-review:latest
 
 # CLI:
 pipx install ai-code-review-cli</code></pre>
@@ -576,7 +575,6 @@ cd whisper-dictate
         </tbody>
       </table>
     </section>
-    <hr />
 
     <section id="overlap-analysis">
       <h2>4. Overlap and Duplication Analysis</h2>
@@ -643,7 +641,6 @@ cd whisper-dictate
       </table>
       <p>These three are <strong>not interchangeable</strong>. ai-workflows is cheapest to run everywhere. UnifAI is the enterprise play. Nomi is the only one with true plan-approve-execute.</p>
     </section>
-    <hr />
 
     <section id="redundancy">
       <h2>5. Redundancy vs Maintainability</h2>
@@ -721,7 +718,6 @@ cd whisper-dictate
         </tbody>
       </table>
     </section>
-    <hr />
 
     <section id="practical-strategy">
       <h2>6. How to Leverage — Practical Strategy</h2>
@@ -763,7 +759,6 @@ cd whisper-dictate
         <li>Nomi (PoC) for plan-approve-execute autonomous tasks</li>
       </ul>
     </section>
-    <hr />
 
     <section id="sources">
       <h2>Sources</h2>
